@@ -22,6 +22,11 @@ https://github.com/hututu-ai/english-exam-studio
 
 [开始安装](#怎么安装或更新) · [开始生成](#怎么生成自己的课件) · [下载完整安装包](https://github.com/hututu-ai/english-exam-studio/releases/latest/download/english-exam-studio.zip) · [反馈问题](https://github.com/hututu-ai/english-exam-studio/issues)
 
+## 1.0.128：老师可以修改线索定位句
+
+- 打开该题的「答案与解析」，点「更多 → 修改答案与定位句」，可以从原文选句、替换定位依据，也可以调整「显示线索」使用的原文。改完后刷新，或导出单文件课件带到另一台设备，仍能定位到修改后的句子。
+- WorkBuddy 版同步投屏大字号和听力分段、续做、同源核对修复。已有课件需要用新版重新生成，才能使用新增功能。
+
 ## 1.0.126：投屏字号与听力修复
 
 - 在「显示设置 → 字号」选「48 · 投屏」或「56 · 超大」。原文、题目、解析、听力译文和填写区会随字号放大，刷新和导出后保留所选大小。 44px 起切换为投屏单栏，可用顶部「看原文」「到讲评」在两处跳转。
