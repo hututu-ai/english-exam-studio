@@ -50,9 +50,15 @@ def shipped_files(root):
 
 def package(root,out):
     root=Path(root).resolve();out=Path(out).resolve()
+    version=(root/'VERSION').read_text(encoding='utf-8').strip()
+    lines=(root/'SKILL.md').read_text(encoding='utf-8').splitlines()
+    header=lines[1:lines.index('---',1)] if lines[:1]==['---'] and '---' in lines[1:] else []
+    versions=[line[len('version:'):].split('#',1)[0].strip() for line in header if line.startswith('version:')]
+    if len(versions)!=1 or versions[0] not in (version, f'"{version}"', f"'{version}'"):
+        raise ValueError(f'SKILL.md 顶部的 version 必须与 VERSION 文件一致：{version}')
     # dist/ 不进包；根目录的验收报告同样不进包——它是旧版残留，发出去会让老师误读（check_docs.py 也会报）。
     names=shipped_files(root)
-    inventory={'version':(root/'VERSION').read_text(encoding='utf-8').strip(),'files':{p.relative_to(root).as_posix():hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted(names)}}
+    inventory={'version':version,'files':{p.relative_to(root).as_posix():hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted(names)}}
     (root/'install-manifest.json').write_text(json.dumps(inventory,ensure_ascii=False,indent=2)+'\n',encoding='utf-8')
     report=check(root)
     if report['status']!='complete':raise ValueError(report)

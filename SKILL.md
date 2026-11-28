@@ -5,7 +5,7 @@ display_name: "讲卷鸭"
 display_name_en: "English Exam Studio"
 description_zh: "先发试卷和答案，讲听力就把原始录音也发来。选讲整卷、只做听力或指定板块，再勾选你想用的功能。讲卷鸭帮你做好一份浏览器打开就能投屏的互动课件。"
 description_en: "Send your English exam and answer key, plus the original recording if you want listening practice. Choose what to teach and which extras to include. Get an interactive lesson you can open in a browser."
-version: "1.0.130"
+version: "1.0.131"
 author: "图图老师 · hututu-ai"
 examples_zh:
   - "我是第一次用讲卷鸭，带我做一份英语试卷讲评课件。"
