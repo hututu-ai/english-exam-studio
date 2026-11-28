@@ -4,7 +4,7 @@
 Audio is wired automatically from an audio bundle (audio.py output) so no one has to keep the
 file names in sync by hand: --audio-bundle DIR, or auto-detected audio-work / audio-out.
 """
-import argparse,base64,copy,json,re,shutil,subprocess,time,mimetypes,wave,tempfile,hashlib
+import argparse,base64,copy,gzip,json,re,shutil,subprocess,time,mimetypes,wave,tempfile,hashlib
 from pathlib import Path
 from audio_wiring import audio_material_hashes, bundle_dir, wire_audio
 from listening_boundaries import encode_playback_mp3, inspect as inspect_boundaries, machine_claim
@@ -436,8 +436,9 @@ def _render(src,out,source_ledger=None,audio_bundle=None,answer_key=None,profile
         tokens,blob=lesson_vocabulary(d) if dictionary_scope=='lesson' else (None,None)
         summary={}
         for key,filename in [('dictionary','offline-dictionary.json'),('legacy_dictionary','legacy-dictionary.json')]:
-            if key in d or not (assets/filename).exists():continue
-            table=json.loads((assets/filename).read_text(encoding='utf-8'))
+            if key in d:continue
+            table=read_dictionary(assets,filename)
+            if table is None:continue
             if tokens is not None:table=scope_dictionary(table,tokens,blob)
             d[key]=table;summary[key]=len(table)
         report['dictionary']={'scope':dictionary_scope,'entries':summary,
@@ -618,6 +619,24 @@ def _render(src,out,source_ledger=None,audio_bundle=None,answer_key=None,profile
     portable_cache.cleanup()
     remove_stale_outputs(out,assets,resources)
     print(json.dumps(report,ensure_ascii=False))
+
+def read_dictionary(assets, filename):
+    """Load the authored JSON or its byte-identical WorkBuddy gzip representation."""
+    plain = assets / filename
+    packed = assets / (filename + '.gz')
+    use_plain = plain.is_file()
+    if use_plain and packed.is_file():
+        # An in-place update may leave a resource from the previous distribution.
+        files = json.loads((assets.parent/'install-manifest.json').read_text(encoding='utf-8'))['files']
+        use_plain = 'assets/' + filename in files
+    if use_plain:
+        with plain.open(encoding='utf-8') as source:
+            return json.load(source)
+    if packed.is_file():
+        with gzip.open(packed, 'rt', encoding='utf-8') as source:
+            return json.load(source)
+    return None
+
 
 def scope_dictionary(library,tokens,blob):
     """把整本离线词库裁剪成本篇范围。
