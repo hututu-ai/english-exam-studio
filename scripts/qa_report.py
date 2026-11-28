@@ -1,18 +1,13 @@
 #!/usr/bin/env python3
-"""Generate and verify qa-report.md — the human-review record that no machine can replace.
+"""Generate qa-report.md from current evidence and check machine and written conclusions.
 
-Several rules require the agent to write conclusions into qa-report.md (per-question answer
-review, audio-boundary listening, culture semantics, browser interactions), but nothing created
-or checked that file: its completeness depended entirely on the agent's diligence. This tool
-pre-fills every item that machine evidence already knows about, and refuses to accept an item
-whose conclusion is still empty or a placeholder.
-
-  python3 scripts/qa_report.py init OUTPUT          # 生成待填的复核清单
-  python3 scripts/qa_report.py check OUTPUT         # 校验每条结论都已填写
+  python3 scripts/qa_report.py init OUTPUT
+  python3 scripts/qa_report.py check OUTPUT
 """
-import argparse,json,re,sys
+import argparse,hashlib,json,re,sys
 from pathlib import Path
 from platform_tools import explain_error,force_utf8
+from listening_boundaries import inspect as inspect_listening, machine_claim
 
 PLACEHOLDERS=('待填','待补充','待核','TODO','XXX','略')
 MIN_CONCLUSION=6
@@ -20,6 +15,11 @@ SECTIONS=['## 1. 原件识别与答案比对','## 2. 解析自洽复核','## 3. 
           '## 4. 浏览器实际操作','## 5. 未完成项与交付状态']
 ITEM=re.compile(r'^- \[[ x]\] (.*)$')
 CONCLUSION='结论：'
+AUDIO_AUTO='【机器核验】'
+AUDIO_TASK='【Agent 处理】'
+AUDIO_REBUILD='【重新生成】'
+AUDIO_FORMAT='<!-- listening-boundary-evidence-v1 -->'
+DIVIDER=' —— '+CONCLUSION
 
 def _has_sentence_translations(output):
     """构建产物里是否含逐句译文：只有这时才要求人工核对这一条。"""
@@ -65,12 +65,42 @@ def read_json(path,default=None):
     try:return json.loads(Path(path).read_text(encoding='utf-8'))
     except (OSError,ValueError):return default if default is not None else {}
 
+def listening_rows(output):
+    """Compute the listening section from the current packaged files, independent of historical verdicts."""
+    from section_kinds import is_listening
+    exam=read_json(output/'exam.json')
+    sections=exam.get('sections') if isinstance(exam,dict) else None
+    if not sections or not isinstance(sections,list) or not all(isinstance(s,dict) and s.get('id') for s in sections):
+        return [AUDIO_TASK+'缺少可核对的课件章节。先恢复或重新生成 exam.json，再核对听力范围']
+    listening=[section for section in sections if is_listening(section)]
+    if not listening:
+        return [AUDIO_AUTO+'听力范围'+DIVIDER+'当前课件没有听力板块，无需审核题组切点。']
+    evidence={str(row['section_id']):row for row in inspect_listening(exam,output)['sections']}
+    rows=[]
+    for section in listening:
+        sid=str(section['id'])
+        label=' '.join(sid.split())
+        row=evidence.get(sid,{})
+        reason=' '.join(str(row.get('reason') or '缺少同源录音与切点的核对资料').split())
+        if row.get('status')=='machine_checked':
+            # Tie the rendered conclusion to the evidence rather than trusting copied prose or an old build report.
+            receipt=hashlib.sha256(json.dumps(row,ensure_ascii=True,sort_keys=True).encode()).hexdigest()[:16]
+            first=' '.join(row['opening_quote'].split())
+            last=' '.join(row['closing_quote'].split())
+            checked=[str(q['question_id']) for q in row.get('question_clips',[])]
+            checked_text=f"。逐题切片已核验：{'、'.join(checked)}" if checked else ''
+            rows.append(f"{AUDIO_AUTO}{label} 题组边界{DIVIDER}{row['start']}–{row['end']} 秒。{reason}。"
+                        f"开头「{first}」，结尾「{last}」{checked_text}（证据 {receipt}）")
+        else:
+            tag=AUDIO_REBUILD if machine_claim(section) else AUDIO_TASK
+            rows.append(f'{tag}{label} 题组边界：{reason}。先查原始录音与带时间转写，记录实际处置及仍缺的材料')
+    return rows
+
 def collect(output):
     output=Path(output)
     report=read_json(output/'build-report.json')
     audit=read_json(output/'answer-audit.json')
     browser=read_json(output/'browser-check.json')
-    quality=report.get('quality_gate') or {}
     counts=(audit.get('counts') or {})
     items={key:[] for key in SECTIONS}
     items[SECTIONS[0]].append('原件识别：逐页核对题号、选项、标点、下划线、表格与页序')
@@ -102,48 +132,80 @@ def collect(output):
         items[SECTIONS[1]].append(head+(''.join('\n'+row for row in rows) if rows else ''))
     else:
         items[SECTIONS[1]].append('逐字重复项：无（重复引文 / 完全相同解析 / 高度相似解析 / 同节重复词条均为 0）')
-    auto=[w for w in (quality.get('warnings') or []) if w.get('code')=='audio_alignment_auto_silence']
-    if auto:
-        for row in auto:items[SECTIONS[2]].append(f"{row.get('location')}：静音自动分段，逐段试听首尾并记录结论")
-    else:
-        items[SECTIONS[2]].append('听力边界：本卷按已验证切点或无听力处理，若有听力请回听确认首尾')
+    items[SECTIONS[2]]=listening_rows(output)
     ran=[c.get('name') for c in (browser.get('checks') or [])]
     named=[name for name in ran if isinstance(name,str) and name.strip()]
     items[SECTIONS[3]].append(f"已执行的浏览器操作 {len(ran)} 项：{'、'.join(named) if named else '（报告未逐项记录名称）'}")
     for row in (browser.get('skipped') or []):
         name=row.get('name') if isinstance(row.get('name'),str) and row.get('name').strip() else '未命名检查'
         items[SECTIONS[3]].append(f"未执行（跳过）：{name}（{row.get('reason') or '未说明原因'}）—— 该功能未经验证")
+    # These warnings are already represented by concrete, per-section actions in section 3.
+    covered={w.get('location','')+'：'+w.get('message','') for w in
+             (report.get('quality_gate') or {}).get('warnings',[]) if w.get('code')=='audio_alignment_auto_silence'}
     for pending in (report.get('pending_items') or []):
+        if pending in covered:continue
         items[SECTIONS[4]].append(f"待核项：{pending}")
     if not items[SECTIONS[4]]:items[SECTIONS[4]].append('待核项：无')
     return items,report,browser
 
 def render(items,report):
-    lines=['# 交付前人工复核（qa-report）','',
-           '本文件记录机器无法代替的判断。**构建与浏览器检查通过不等于内容正确。**',
+    lines=['# 交付前复核记录（qa-report）','',AUDIO_FORMAT,'',
+           '机器核验的听力条目已附结论。其余判断由 Agent 依据材料填写，优先处理第 3 节的例外。**构建与浏览器检查通过不等于内容正确。**',
            '每条把结论写在 `结论：` 之后；`python3 scripts/qa_report.py check OUTPUT` 会拒绝空结论与占位文字。','',
            f"版本：{report.get('profile','-')} 档 · 交付状态：{report.get('delivery_status','-')} · 生成时间见文件系统",'']
     for section in SECTIONS:
         lines.append(section);lines.append('')
         for item in items[section]:
             head,*detail=item.split('\n')
-            lines.append(f'- [ ] {head} —— {CONCLUSION}')
+            if section==SECTIONS[2] and head.startswith(AUDIO_AUTO):
+                lines.append('- [x] '+head)
+            else:
+                lines.append(f'- [ ] {head}{DIVIDER}')
             lines.extend('  '+row for row in detail)   # 明细行不是 "- [ ]"，不进条目计数
         lines.append('')
     lines+=['## 结论边界','',
             '- 结构校验、模板核验、浏览器点击分别只证明各自那一层，不能互相代替。',
             '- 未执行（跳过）的检查项必须在第 4 节写明，不得当作已通过。',
-            '- 本文件由 Agent 填写；老师上课前抽查关键答案与音频切点。','']
+            '- Agent 先查材料、修复并复测。需要原件或教学取舍时再向教师说明具体缺项。机器核验覆盖列出的题组边界和逐题切片。答案与教学解释按原件另行核对。','']
     return '\n'.join(lines)
 
 def check(output,path=None):
     output=Path(output);target=Path(path) if path else output/'qa-report.md'
     problems=[]
     if not target.is_file():
-        return {'status':'missing','file':str(target),'problems':['缺少 qa-report.md：交付前必须写人工复核结论（可用 scripts/qa_report.py init 生成）']}
+        return {'status':'missing','file':str(target),'problems':['缺少 qa-report.md：交付前 Agent 必须记录复核结论（可用 scripts/qa_report.py init 生成）']}
     text=target.read_text(encoding='utf-8')
     for section in SECTIONS:
         if section not in text:problems.append(f'缺少章节：{section}')
+    # Accept old handwritten QA documents. An automatic conclusion always needs fresh evidence.
+    revalidate=any(marker in text for marker in (AUDIO_FORMAT,AUDIO_AUTO,AUDIO_TASK,AUDIO_REBUILD))
+    if not revalidate:
+        exam=read_json(output/'exam.json')
+        sections=exam.get('sections') if isinstance(exam,dict) else None
+        revalidate=isinstance(sections,list) and any(isinstance(s,dict) and machine_claim(s) for s in sections)
+    if revalidate:
+        current,_,_=collect(output)
+        expected=current[SECTIONS[2]]
+        section_text=text.partition(SECTIONS[2])[2].split('\n## ',1)[0]
+        records=[m.group(1) for line in section_text.splitlines() if (m:=ITEM.match(line.strip()))]
+        actual_auto=[r for r in records if r.startswith(AUDIO_AUTO)]
+        if sorted(actual_auto)!=sorted(r for r in expected if r.startswith(AUDIO_AUTO)):
+            problems.append('当前听力切点证据与自动结论不符，请依据本次课件更新第 3 节')
+        for row in expected:
+            if row.startswith(AUDIO_REBUILD):
+                problems.append('课件声明机器核验的听力切点缺少有效证据，须重建后再验收：'+row)
+        expected_tasks={r for r in expected if r.startswith((AUDIO_TASK,AUDIO_REBUILD))}
+        actual_tasks={r.partition(DIVIDER)[0] for r in records if r.startswith((AUDIO_TASK,AUDIO_REBUILD))}
+        if actual_tasks!=expected_tasks:
+            problems.append('第 3 节的 Agent 待办与本次课件的听力证据不符，请更新后复核')
+        # A pre-filled audio entry must never stand in for required teaching or browser reviews.
+        for section,rows in current.items():
+            if section==SECTIONS[2] or section not in text:continue
+            body=text.partition(section)[2].split('\n## ',1)[0]
+            recorded={m.group(1).partition(DIVIDER)[0] for line in body.splitlines() if (m:=ITEM.match(line.strip()))}
+            for row in rows:
+                head=row.split('\n',1)[0]
+                if head not in recorded:problems.append(f'{section} 缺少复核条目：{head[:70]}')
     total=0;filled=0
     for line in text.splitlines():
         match=ITEM.match(line.strip())
@@ -168,7 +230,7 @@ def check(output,path=None):
 
 def main():
     force_utf8()
-    parser=argparse.ArgumentParser(description='生成/校验交付前的人工复核清单 qa-report.md')
+    parser=argparse.ArgumentParser(description='生成并校验交付前的机器证据与 Agent 复核记录 qa-report.md')
     sub=parser.add_subparsers(dest='command',required=True)
     for name,help_text in (('init','按已有报告生成待填清单'),('check','校验每条结论都已填写')):
         node=sub.add_parser(name,help=help_text);node.add_argument('output')

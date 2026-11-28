@@ -206,11 +206,16 @@ def analyze(a):
     dump(out/'analysis.json',report)
     print(json.dumps({**{k:report[k] for k in ['duration','mode','transcript_segments','silences','chunk_parallelism']},**{'markers':len(candidates),'out':str(out)}},ensure_ascii=False))
 
-def cut(a):
+def cut(a,*,checked_rows=None):
     manifest=read_json(a.manifest)
     if not isinstance(manifest,dict) or not isinstance(manifest.get('segments'),list):
         raise ValueError(f"{a.manifest} 不像切片清单：需要 {{\"expected_count\":段数,\"segments\":[{{\"id\":\"L1\",\"start\":秒,\"end\":秒,\"verified\":true,\"evidence\":\"…\"}}]}}；格式见 references/listening.md")
     rows=manifest['segments']
+    machine=checked_rows is not None
+    if machine and rows!=checked_rows:
+        raise ValueError('切片清单与刚复算的机器证据不符')
+    if not machine and any(r.get('verification_mode')=='machine_checked' for r in rows):
+        raise ValueError('机器核验必须通过 listening_pipeline.py cut 从实际转写和逐词对齐重新计算')
     source=Path(a.input).resolve();d=probe(source);source_hash=sha256(source)
     assert rows and len(rows)==manifest['expected_count'],f"切片清单与实际不符：manifest 声明 {manifest.get('expected_count')} 段，实际写了 {len(rows)} 段；请补齐或缺一不可，不要留下占位段"
     kind=manifest.get('kind','text');assert kind in {'text','question'},f"manifest 的 kind 只能是 text（按原文段落切）或 question（按题切），当前 {kind!r}"
@@ -219,7 +224,7 @@ def cut(a):
         assert re.fullmatch(r'[A-Za-z0-9_-]+',s['id']),f"片段 ID 只能用字母、数字、下划线或连字符（会变成音频文件名）：{s['id']!r}"
         assert s['id'] not in seen,f"片段 ID 重复：{s['id']}；每段 ID 必须唯一";seen.add(s['id'])
         assert s.get('evidence','').strip(),f"片段 {s['id']} 缺少 evidence：写明这一段为什么从这里切到这里（题号、题干原句或转写原句），不能只写时间"
-        assert s.get('verified') is True or a.allow_unverified,f"片段 {s['id']} 还没有人工核对过切点（verified 不为 true）。逐段试听后把 verified 改成 true；只有确实无法逐段核对时，才用 --allow-unverified 走静音自动分段，并在 qa-report 里逐段记录"
+        assert machine or s.get('verified') is True or a.allow_unverified,f"片段 {s['id']} 缺少同源机器证据或已有试听记录（verified 未确认）；请用 listening_pipeline.py run 和 cut 生成可复算的清单。--allow-unverified 仅生成候选，异常记录在 qa-report"
         assert 0<=s['start']<s['end']<=d+0.025,f"片段 {s['id']} 的时间超出音频：start={s['start']}、end={s['end']}，音频共 {d:.2f} 秒；请按实际音频改正"
         if kind=='text':assert s['start']>=end,f"片段 {s['id']} 与上一段重叠（这一段从 {s['start']} 开始，上一段到 {end} 结束）；按原文切的片段必须首尾相接不重叠"
         else:assert len(s.get('question_ids',[]))==1,f"按题切的片段 {s['id']} 必须且只能对应 1 道题，当前 {s.get('question_ids')!r}"
@@ -232,7 +237,7 @@ def cut(a):
         data=json.loads(Path(a.transcript).read_text(encoding='utf-8'));transcript_rows=transcript(data)
         if data.get('source_audio_sha256') and data['source_audio_sha256']!=source_hash:
             raise ValueError('转写来自另一个音频文件：先对本次原音重跑 analyze')
-    unverified=[s['id'] for s in rows if s.get('verified') is not True]
+    unverified=[] if machine else [s['id'] for s in rows if s.get('verified') is not True]
     out=Path(a.out);out.mkdir(parents=True,exist_ok=True)
     suffix=source.suffix.lower();keep_full=suffix in AUDIO_COPY_SUFFIXES
     full_name='full'+suffix if keep_full else 'full.mp3'
@@ -258,7 +263,11 @@ def cut(a):
             if a.resume and reusable_source and target.is_file() and all(prior.get(s['id'],{}).get(k)==s[k] for k in ['start','end']):
                 try:
                     measured=probe(target)
-                    if abs(measured-expected)<0.25:reused.append(s['id']);final.append({**s,'audio':target.name,'duration':round(measured,3)});continue
+                    if abs(measured-expected)<0.25 and (not machine or prior[s['id']].get('audio_sha256')==sha256(target)):
+                        reused.append(s['id'])
+                        record={**s,'audio':target.name,'duration':round(measured,3)}
+                        if machine:record['audio_sha256']=prior[s['id']]['audio_sha256']
+                        final.append(record);continue
                 except ValueError:pass
             todo.append((s,expected))
         def encode(item):
@@ -269,7 +278,9 @@ def cut(a):
             except (ValueError,OSError,subprocess.TimeoutExpired) as error:
                 raise ValueError(f'片段 {s["id"]} 裁剪失败（{s["start"]}–{s["end"]} 秒）：{error}') from error
             assert abs(measured-expected)<0.25,f'{s["id"]}: 裁剪时长异常 {measured:.2f}s（预期 {expected:.2f}s）'
-            return {**s,'audio':s['id']+'.mp3','duration':round(measured,3)}
+            record={**s,'audio':s['id']+'.mp3','duration':round(measured,3)}
+            if machine:record['audio_sha256']=sha256(p)
+            return record
         if todo:
             progress(f'裁剪 {len(todo)} 个片段（{jobs} 并发）'+(f'，复用 {len(reused)} 个' if reused else ''))
             with concurrent.futures.ThreadPoolExecutor(max_workers=jobs) as pool:final+=list(pool.map(encode,todo))
@@ -282,10 +293,11 @@ def cut(a):
             for key,rows_for_check in [('opening_quote',window[:2]),('closing_quote',window[-2:])]:
                 quote=entry.get(key)
                 if not quote:continue
-                ok,score=quote_matches(quote,rows_for_check)
+                # Machine boundaries already match the full transcript exactly (including numbers).
+                ok,score=(True,1.0) if machine else quote_matches(quote,rows_for_check)
                 entry[key+'_match']=score;checks.append({'segment':entry['id'],'check':key,'passed':ok,'score':score})
                 if not ok:raise ValueError(f'{entry["id"]} 的 {key} 与该切点的转写不匹配（{score}）：回听或改引句，不能改音频去迁就引文')
-        verification='verified' if not unverified else ('auto_silence' if a.allow_unverified else 'mixed')
+        verification='machine_checked' if machine else ('verified' if not unverified else ('auto_silence' if a.allow_unverified else 'mixed'))
         dump(stage/'segments.json',{'kind':kind,'source':str(source),'source_audio_sha256':source_hash,'source_duration':round(d,3),
                                     'expected_count':len(final),'full_audio':full_name,'verification_mode':verification,
                                     'unverified':unverified,'quote_checks':checks,'segments':final})

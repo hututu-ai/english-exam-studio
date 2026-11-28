@@ -1,0 +1,16 @@
+name: 功能建议
+description: 提出备课或上课时想做、目前还不方便做的事。
+body:
+  - type: textarea
+    id: scenario
+    attributes:
+      label: 哪个教学环节遇到了什么困难？
+      description: 可以用虚构例子说明。请省略学生个人信息和真实试卷内容。
+      placeholder: 例如，讲完一段听力后，我想单独让学生再听一句，现在要反复拖进度条。
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: 希望怎样操作？（选填）
+      placeholder: 例如，在原文旁点某一句，就能从该句开始播放。

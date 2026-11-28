@@ -90,10 +90,12 @@ def wire_audio(d,src_dir,directory):
             section['audio']=rel(directory/segment['audio'],src_dir)
             section['audio_duration']=round(float(segment.get('duration') or 0),3)
             section['audio_scope']='text'
-            alignment={'mode':text_bundle.get('verification_mode'),'boundary':'verified' if segment.get('verified') else 'auto_silence',
+            machine=text_bundle.get('verification_mode')=='machine_checked' and segment.get('verification_mode')=='machine_checked'
+            alignment={'mode':text_bundle.get('verification_mode'),'boundary':'machine_checked' if machine else ('verified' if segment.get('verified') else 'auto_silence'),
                        'full_start':segment['start'],'full_end':segment['end'],
                        'opening_quote':segment.get('opening_quote',''),'closing_quote':segment.get('closing_quote',''),
                        'transcript_text':segment.get('transcript_text','')}
+            if machine:alignment['words']=segment.get('words',[])
             if transcript:
                 alignment['transcript_file']=rel(transcript,src_dir)
                 alignment['transcript_sha256']=sha256(transcript)
@@ -101,9 +103,9 @@ def wire_audio(d,src_dir,directory):
             section['audio_alignment']={k:v for k,v in alignment.items() if v not in ('',None)}
             if 'mode' not in section['audio_alignment']:
                 report['pending'].append(f"{section['id']}：切段清单没有声明 verification_mode，无法说明切点是人工核对还是静音自动分段；页面按 boundary 显示，边界核对责任不清")
-            report['sections'].append({'section':section['id'],'mode':'text_clip','file':segment['audio'],'verification':segment.get('verified')})
-            if not segment.get('verified'):
-                report['pending'].append(f"{section['id']}：音频边界为静音自动分段，需人工试听首尾")
+            report['sections'].append({'section':section['id'],'mode':'text_clip','file':segment['audio'],'verification':'machine_checked' if machine else segment.get('verified')})
+            if not machine and not segment.get('verified'):
+                report['pending'].append(f"{section['id']}：边界来自静音自动分段，请先核对同源转写与时间窗")
         elif d.get('full_audio'):
             section['audio']=d['full_audio'];section['audio_scope']='full_paper'
             section['audio_alignment']={'mode':'unsegmented','boundary':'not_split'}
@@ -123,9 +125,13 @@ def wire_audio(d,src_dir,directory):
                 end=round(start+duration,3) if text_segment else duration
                 reason=(q.get('audio_context') or {}).get('selection_reason') or segment.get('evidence') or '按题意保留本题所需完整语境'
                 q['audio_context']={'text_id':section['id'],'start':start,'end':end,'selection_reason':reason}
+                if question_bundle_data.get('verification_mode')=='machine_checked' and segment.get('verification_mode')=='machine_checked':
+                    q['audio_context'].update(verification_mode='machine_checked',evidence_quotes=segment.get('evidence_quotes',[]),
+                                              context=segment.get('context',''),full_start=segment['start'],full_end=segment['end'],
+                                              end=round(segment['end']-text_segment['start'],3) if text_segment else duration)
                 report['questions_with_clip']+=1
     if text_bundle:report['mode']=text_bundle.get('verification_mode')
-    if report['mode']=='auto_silence':report['pending'].append('全套听力边界为静音自动分段：qa-report.md 必须逐段记录首尾试听结果')
+    if report['mode']=='auto_silence':report['pending'].append('全套边界来自静音自动分段，请在生成侧核对题组原文、同源转写和边界，具体异常写入 qa-report')
     if report['mode']=='unsegmented' or any(x['mode']=='full_paper' for x in report['sections']):
         report['pending'].append('听力未分段：成品可用，但逐题复听与精听挖空依赖人工拖动，交付说明要写清')
     return report

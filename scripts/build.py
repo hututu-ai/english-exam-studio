@@ -7,6 +7,7 @@ file names in sync by hand: --audio-bundle DIR, or auto-detected audio-work / au
 import argparse,base64,copy,json,re,shutil,subprocess,time,mimetypes,wave,tempfile,hashlib
 from pathlib import Path
 from audio_wiring import bundle_dir, wire_audio
+from listening_boundaries import inspect as inspect_boundaries, machine_claim
 from verify_output import verify_output, verify_template
 from quality_gate import audit_exam
 from answer_audit import audit as answer_audit
@@ -566,6 +567,11 @@ def _render(src,out,source_ledger=None,audio_bundle=None,answer_key=None,profile
     shutil.copy2(assets/'open-guide.html',out/'打开课件.html')
     (out/'exam.json').write_text(json.dumps(d,ensure_ascii=False,indent=2),encoding='utf-8')
     report['template_verification']=verify_output(out,Path(__file__).resolve().parents[1])
+    report['listening_boundaries']=inspect_boundaries(d,out)
+    claimed={s['id'] for s in d['sections'] if machine_claim(s)}
+    for row in report['listening_boundaries']['sections']:
+        if row['section_id'] in claimed and row['status']!='machine_checked':
+            raise ValueError(row['section_id']+'：交付文件的听力边界核验失败：'+row['reason'])
     resources=list(planned)
     report['resources']=resources
     report['audio_embedded']=bool(d['audio_delivery']['embedded_count'])

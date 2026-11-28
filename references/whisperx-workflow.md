@@ -38,16 +38,16 @@ python3 scripts/listening_pipeline.py run --audio WORK/原音.mp3 --exam WORK/ex
 
 `listening-run.json` 的 `needs_review` 表示题组窗口或单题证据仍有缺项，命令返回非零。先修订对应题组或题号；同源时间轴仍可复用。`scripts/align_whisperx.py` 执行逐词对齐，`scripts/preferences.py` 按本次已确认范围筛选题目。
 
-## 3. 试听复核 → 真正裁剪 → 构建与浏览器验收
+## 3. 同源证据核验、裁剪与播放
 
-Agent 实际试听首尾并核对题意后，在候选清单逐项写具体 evidence 与 verified=true；题组条目还需从原件记录至少三个英文词的 opening_quote 和 closing_quote，用于构建时核对首尾。未复核时不得直接批量改 true。清单绑定原音，必须消除所有 issues，完整保留题组与单题候选。
+题组原文、同源转写、逐词时间及本题证据引句都通过严格比对时，`cuts-candidates.json` 的状态变为 `ready_to_cut`。保持该清单与 `transcript.json`、`aligned.json`、`selected-exam.json` 在同一工作目录。下列命令会复核指纹、重算题组及每题切点，再执行裁剪。
 
 ```bash
-python3 scripts/listening_pipeline.py cut --audio WORK/原音.mp3 --manifest WORK/cuts-reviewed.json --transcript WORK/listening/aligned.json --out WORK/audio-out
+python3 scripts/listening_pipeline.py cut --audio WORK/原音.mp3 --manifest WORK/listening/cuts-candidates.json --out WORK/audio-out
 ```
 
-整段进入 audio-out，单题进入 audio-out/questions，自动沿用既有 audio_wiring 接入 HTML。输出 cuts_verified_by_record 仅指已有实际复核记录并完成裁剪；继续构建与真浏览器播放才可交付。不把录音复制成功、对齐成功或候选已生成当作完整精听验收。
+如有 `issues`，生成者先按题号核对原文、证据引句和词级时间，必要时局部重转写或回听，再生成清单。`cuts_machine_checked` 表示机器重新核验并裁剪成功，`cuts_verified_by_record` 表示沿用同源的既有试听复核记录。两种路径都要继续核查题意和必要上下文，并在最终课件测试整段及逐题播放。
 
 `scripts/audio_wiring.py` 将整段、逐题文件与同源转写交给构建步骤。支持的常用音频原件保留原始字节，用于校验转写出处；逐题片段采用 MP3。
 
-更新文字不重切；同源且切点不变才复用缓存。下载超时/未就绪请报告具体阶段，让老师选择延长或替代路径，不能未经同意降级成未分段整卷原音。
+更新文字不重切；同源且切点不变才复用缓存。下载超时或后端未就绪时，生成者先检查可复用转写、缓存和已有后端。确实缺少某段原音、需要新授权或改变任务范围时，向教师说明具体原因和受影响题号。

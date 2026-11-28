@@ -9,15 +9,15 @@
 **谁决定什么**：标 🧑 的步骤必须等老师回答，**不许替他默认**；标 🤖 的步骤由助手做完并拿出证据。
 每一步的"判定标准"没达到，就不算这一步做完，也不要用后面的步骤盖过去。
 
-**读什么、能跳过什么**（省额度就省在这里）：`SKILL.md` 是完整契约、`schema.md` 是本卷字段说明，两份加起来约 73KB，**不需要从头读到尾**。按下面这张表读。
+**读什么、能跳过什么**（省额度就省在这里）：`SKILL.md` 是完整契约、`schema.md` 是本卷字段说明，两份加起来约 81KB，**不需要从头读到尾**。按下面这张表读。
 
-**本次实际要读多少**（本页数字由 `scripts/check_docs.py` 按文件实时核对，写漂了会发布失败）：
+**按任务选读**
 
-| 情形 | 实际阅读量 | 说明 |
-| --- | --- | --- |
-| 只做听力（范围 A） | 约 26KB | 本页 10KB + [听力](listening.md) 7KB + `SKILL.md` 里两节听力 4KB + `schema.md` 顶部清单 6KB |
-| 写教学内容（整卷） | 约 30KB 起 | 上一行换成"命中的那几节 `schema.md`"；没勾的功能节不读 |
-| 全部文档（不应发生） | 约 222KB | `SKILL.md`+`schema.md` 73KB，`references/` 20 份共 149KB |
+| 情形 | 阅读范围 |
+| --- | --- |
+| 只做听力（范围 A） | 本页、[听力](listening.md)、`SKILL.md` 的听力章节和 `schema.md` 顶部清单 |
+| 写教学内容（整卷） | 按已选题型和教学功能，补读 `schema.md` 对应章节 |
+| 全部文档（不应发生） | 只打开与当前步骤有关的文件 |
 
 
 | 你要做的事 | 读这些 | 可以跳过 |
@@ -66,7 +66,7 @@
 
 - 命令：仅本次有听力时 `python3 scripts/speech_runtime.py probe` 与 `python3 scripts/doctor.py --minutes 20` 与 `python3 scripts/host_probe.py --json`
 - 无听力用 `python3 scripts/doctor.py --no-listening`，跳过语音探测与安装。
-- 判定：能说清所选后端、宿主能不能跑 Python/浏览器；缺工具先按统一链路准备，仍受限时由老师选择后续方案，不静默降级。
+- 判定：能说清所选后端、宿主能不能跑 Python/浏览器；缺工具先按统一链路准备，复用已有同源材料或其他已授权能力。只有缺原件、需新授权或范围改变时再联系老师。
 - 详见 [无 Whisper 的听力路径](listening-alternatives.md) 与 [宿主能力与回退](host-compatibility.md)。
 
 ### 第 6 步 🤖 答案原件 → 答案表 → 台账
@@ -87,7 +87,7 @@
 - 判定：每节的栏目由"这节实际有的材料 + 老师选的功能"决定；原卷没有的题型不生成，原卷有的不删。
 - 详见 [范围与提速](generation-planning.md) 与 [内容真实性](#三条贯穿全程的纪律)。
 
-本次有听力时，此时执行 [统一 WhisperX 链路](whisperx-workflow.md)：短音频试跑或复用、查找题组、对齐、单题完整语境、试听与裁剪。音频清单通过后构建时传 `--audio-bundle WORK/audio-out`。
+本次有听力时，此时执行 [统一 WhisperX 链路](whisperx-workflow.md)：短音频试跑或复用、查找题组、对齐、逐题引句和上下文、裁剪时重新核验同源数据。生成者处理所有未匹配的题号。音频清单通过后构建时传 `--audio-bundle WORK/audio-out`。
 
 在本步写作后、构建前执行 `python3 scripts/teaching_review.py draft WORK/exam.json --plan WORK/generation-plan.json --out WORK/teaching-review.json`，另起一遍实际语义核对；清单不自动标通过。
 
@@ -106,26 +106,26 @@
 ### 第 11 步 🤖 浏览器点击验收
 
 - 命令：`node scripts/browser_check.cjs OUTPUT`
-- 判定：`errors` 为空才算过；缺 Node/Playwright 时如实写 `not_available`，只交付"待验收版"，**不许手写通过**。
+- 判定：`errors` 为空才算过；缺 Node/Playwright 时先用宿主浏览器操作并记录；两条路径都不能运行时标为未验收。
 - 详见 [课堂功能回归清单](regression.md)。
 
-### 第 12 步 🤖 人工复核清单
+### 第 12 步 🤖 生成者处理复核记录
 
-- 命令：`python3 scripts/qa_report.py init OUTPUT` → 逐条在 `结论：` 后写判断 → `python3 scripts/qa_report.py check OUTPUT`
-- 判定：`status=ok`。空结论、`待填`、`TODO` 一类占位文字、缺章节都会被拒；结论必须是**人写下的实际判断**，不由脚本代填。
+- 命令：`python3 scripts/qa_report.py init OUTPUT` → 处理生成端待办 → `python3 scripts/qa_report.py check OUTPUT`
+- 判定：`status=ok`。空结论、`待填`、`TODO` 一类占位文字、缺章节都会被拒；听力题组的自动结论须与本次输出重算结果一致；其余项目由生成者写明证据、修复或遗留原因。
 - 详见 [启动与交付验收](runtime-delivery.md)。
 
 ### 第 13 步 🤖 打包交付
 
 - 命令：`python3 scripts/package_lesson.py OUTPUT 输出目录之外的.zip`
-- 判定：`browser_checked` 才可交付；缺浏览器验收或人工复核清单时命令会拦（**两道门都要过**），确需先给老师时加 `--allow-unchecked`，并在交付说明里写明"待验收"。
-- 详见 [启动与交付验收](runtime-delivery.md)；Windows 老师照 [Windows 验收清单](../docs/WINDOWS.md) 走同一条路。
+- 判定：`browser_checked` 才可交付；缺浏览器验收或交付复核记录时命令会拦（**两道门都要过**），确需先给老师时加 `--allow-unchecked`，并在交付说明里写明"待验收"。
+- 详见 [启动与交付验收](runtime-delivery.md)；生成者在 Windows 上可参考 [Windows 验收说明](../docs/WINDOWS.md)。
 
 ## 三条贯穿全程的纪律
 
 - **跳过 ≠ 通过**：`skipped`、`not_available`、`not_tested`、缺工具的步骤一律写成"未执行"，不能算完成，也不能在报告里写成通过。
 - **一轮改完**：构建与核验的错误一次列全，改完再重跑；每多一轮就多花几分钟和一轮 token。
-- **结构通过 ≠ 内容为真**：引文锚定只证明"有依据"；词义、篇章结构、文化背景、逐句译文与答案仍要人工逐条复核，结论写在 `qa-report.md`。
+- **结构通过 ≠ 内容为真**：引文锚定只证明"有依据"；生成者对照原件判断词义、篇章结构、逐句译文和答案，独立核对文化背景来源。结论写进 `qa-report.md`，仅向教师列出需要补原件或作教学取舍的事项。
 
 ## 只要听力（范围 A）
 

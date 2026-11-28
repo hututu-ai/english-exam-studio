@@ -9,7 +9,7 @@
 
 Python 3 + ffmpeg + ffprobe；ASR 使用 whisper-cli 和本地模型，或复用带时间转写。--model 或 WHISPER_MODEL 指向实际模型。先在当前环境寻找可用模型；模型不随包分发，按宿主环境准备。较小模型对专名／口音可能不足，按需用更合适的模型或局部重听复核。
 
-开工先跑 `python3 scripts/doctor.py --minutes 听力时长`：它报告 ffmpeg/ffprobe/whisper-cli、可用模型、建议并发与粗估耗时，并直接给出本次该走哪一档。缺依赖时按输出改走降级档，不要停在安装或下载上。
+开工先跑 `python3 scripts/doctor.py --minutes 听力时长`：它报告 ffmpeg/ffprobe/whisper-cli、可用模型、建议并发与粗估耗时，并直接给出本次该走哪一档。缺依赖时先核对已有同源转写、可复用切片及宿主能力，在原任务范围内继续。具体见[听力交付与故障处理](listening-delivery.md)。
 
 ```bash
 python3 scripts/audio.py analyze INPUT_AUDIO --out WORK_AUDIO --model WHISPER_MODEL --jobs 4 --threads 5 [--timeout 900] [--reuse|--no-asr]
@@ -19,7 +19,7 @@ python3 scripts/audio.py cut INPUT_AUDIO --manifest QUESTIONS_JSON --out WORK_AU
 
 analyze 生成 16k 单声道工作副本、transcript.json、silences.json、analysis.json。规范转写格式：`{"segments":[{"start":1.2,"end":4.8,"text":"Text one..."}]}`，秒数相对完整音频；文件内 `source_audio_sha256` 绑定本次原音，换音频后重跑而不会串用旧转写。自动识别 Text one / Text 1 / 第1段是候选，不保证所有录音有口令。
 
-速度与稳定性的默认做法：`--jobs N` 在真实静音处把原音切片并发转写（实测长录音收效明显，短录音自动保持单片）；`--threads` 控制单进程线程；`--reuse` 直接复用匹配指纹的转写；`--resume` 只补做缺失或时长不符的片段；`--timeout` 避免单次 ASR 无限等待，超时后按提示改走降级。whisper.cpp 的 GPU 后端在容器、无显卡或沙箱环境会直接崩溃（进程退出码 139），脚本检测到后自动改用 `-ng` 重跑一次并在 analysis.json 记录 device=cpu；若仍失败，换成静音分段而不是反复重试。
+速度与稳定性的默认做法：`--jobs N` 在真实静音处把原音切片并发转写（实测长录音收效明显，短录音自动保持单片）；`--threads` 控制单进程线程；`--reuse` 直接复用匹配指纹的转写；`--resume` 只补做缺失或时长不符的片段；`--timeout` 避免单次 ASR 无限等待，超时后按提示改走降级。whisper.cpp 的 GPU 后端在容器、无显卡或沙箱环境会直接崩溃（进程退出码 139），脚本检测到后自动改用 `-ng` 重跑一次并在 analysis.json 记录 device=cpu；若仍失败，可用静音检测产生候选，再由生成者补核实际题意和首尾。
 
 `cut` 会校验首尾引句：segments 里写 `opening_quote`/`closing_quote`（逐字取自本 Text 原文），脚本与切点附近的转写做模糊比对，对不上直接报错。这样“引文—切点—音频”三者一致，也避免有人改音频去迁就引文。输出目录默认拒绝覆盖，`--resume` 复用同名片段，改一两段时不必重编码全部。
 
@@ -38,7 +38,7 @@ segments.json 示例（只展示一段，实际数组应与 expected_count 等�
 
 ## 课堂精听与自动切段交付
 
-智能体完成时间清单、分段、独立核对和打包；老师提供原始三类材料即可，不要求老师写切段清单或自行操作剪辑软件。录音重复朗读归并同一Text，缺失或低置信度先局部重听核对。
+智能体负责时间清单、分段、独立核对和打包。录音重复朗读归并为同一 Text，低置信度先局部重转写、比对另一遍，具备音频理解能力时再针对争议片段回听。记录本次实际使用的方法、具体引句和切点。确需补充原件时，只询问受影响的题号或时间区间。
 
 模板支持原题逐题讲评、证据1/2/3次复听、0.5/0.75倍速、可信轮次的跟随定位和逐空听写。按词级时间核对听力，不能以浏览器朗读代替原音。完整录音保留在听力更多菜单，课堂工具不放播放器。
 

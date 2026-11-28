@@ -115,9 +115,7 @@ jobs:
     # Windows 上就用不了，但必须查清后再发布；它绿也不等于所有真机能用，结论看 browser-check.json，
     # 交付前的判定仍按 docs/WINDOWS.md 第 9 节在真机真卷上做。
     #
-    # 刻意不跑 package_lesson.py：交付包要求人工复核清单（qa-report.md）已逐条填写，
-    # 那是人的结论，CI 填不出来也不该代填；这里只把清单打印出来（qa_report.py init），
-    # 让人看到还差哪几条。
+    # CI 用合成材料验证交互与自动检查，具体验收记录可在构建产物查看。
     name: 浏览器点击验收（示例产物）· ${{ matrix.os }} · ${{ matrix.engine }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
@@ -162,7 +160,14 @@ jobs:
           BROWSER_ENGINE: ${{ matrix.engine }}
           BROWSER_CHECK_TIMEOUT: '600'
         run: node scripts/browser_check.cjs work/browser-output --stress
-      - name: 打印这次交付还差哪些人工复核（CI 不代填）
+      - name: 验证查词、投屏导出和移动端阅读
+        if: runner.os == 'Linux' && matrix.engine == 'chromium'
+        run: |
+          node tests/dictionary_browser.cjs work/browser-output/index.html
+          node tests/portable_browser.cjs work/browser-output
+          python scripts/build.py examples/demo-reading.json work/reading-output --demo
+          node tests/passage_browser.cjs work/reading-output
+      - name: 生成这份示例的验收记录
         continue-on-error: true
         run: python scripts/qa_report.py init work/browser-output
       - name: 把验收报告打进日志（不用下载产物也能看到失败原因）

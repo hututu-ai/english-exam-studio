@@ -6,7 +6,7 @@ from check_install import check
 from extract_package import parse_sums
 
 PACKAGE_DIRS = {'agents', 'assets', 'docs', 'examples', 'references', 'scripts', 'tests'}
-PACKAGE_ROOT_FILES = {'LICENSE', 'README.md', 'SKILL.md', 'THIRD_PARTY_NOTICES.md', 'VERSION', '一键体检.bat'}
+PACKAGE_ROOT_FILES = {'LICENSE', 'README.md', 'CONTRIBUTING.md', 'SKILL.md', 'THIRD_PARTY_NOTICES.md', 'VERSION', '一键体检.bat'}
 SKIP_DIRS = {'__pycache__', 'dist', 'work', 'node_modules', 'venv',
              'input', 'inputs', 'output', 'outputs', 'tmp'}
 

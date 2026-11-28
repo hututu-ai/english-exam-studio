@@ -6,7 +6,7 @@
 2. check 必须拒绝空结论、占位文字、被删掉的章节和被清空的文件；
 3. package_lesson 必须把 qa-report 当成交付闸门，且 --allow-unchecked 仍能交付"待验收版"。
 """
-import contextlib,io,json,re,sys,tempfile,unittest,unittest.mock
+import contextlib,hashlib,io,json,re,sys,tempfile,unittest,unittest.mock,wave
 from pathlib import Path
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/'scripts'))
@@ -39,6 +39,107 @@ class QaReport(unittest.TestCase):
     def tearDown(self):self._tmp.cleanup()
 
     def report(self):return self.out/'qa-report.md'
+
+    def listening_fixture(self):
+        full=self.out/'full.wav'
+        clip=self.out/'L1.wav'
+        # Distinct samples make an incorrect window detectable even at the right duration.
+        samples=bytes(range(256))*125
+        for path,frames in [(full,samples),(clip,samples[8000:16000])]:
+            with wave.open(str(path),'wb') as audio:
+                audio.setparams((1,1,8000,0,'NONE','not compressed'))
+                audio.writeframes(frames)
+        sentence='This is the right segment.'
+        transcript=self.out/'transcript.json'
+        write(transcript,{'source_audio_sha256':hashlib.sha256(full.read_bytes()).hexdigest(),
+              'segments':[{'start':1,'end':2,'text':sentence}]})
+        section={'id':'L1','kind':'listening','audio':clip.name,'paragraphs':[{'text':sentence}],
+                 'audio_alignment':{'transcript_file':transcript.name,'full_start':1,'full_end':2,
+                                    'transcript_sha256':hashlib.sha256(transcript.read_bytes()).hexdigest()}}
+        write(self.out/'exam.json',{'full_audio':full.name,'sections':[section]})
+        return clip
+
+    def test_machine_conclusion_rechecks_current_audio_even_if_old_report_claims_success(self):
+        clip=self.listening_fixture()
+        items,report,_=qa_report.collect(self.out)
+        text=qa_report.render(items,report)
+        self.assertIn('- [x] 【机器核验】L1',text)
+        self.assertIn('1–2 秒',text)
+        self.assertIn('开头「This is the right segment」',text)
+        self.report().write_text(fill(text),encoding='utf-8')
+        self.assertEqual(qa_report.check(self.out)['status'],'ok')
+        data=bytearray(clip.read_bytes());data[-1]^=1;clip.write_bytes(data)
+        result=qa_report.check(self.out)
+        self.assertEqual(result['status'],'needs_fix')
+        self.assertTrue(any('切点证据与自动结论不符' in problem for problem in result['problems']))
+        write(self.out/'build-report.json',{'listening_boundaries':{'sections':[{'section_id':'L1','status':'machine_checked'}]}})
+        rows=qa_report.collect(self.out)[0][qa_report.SECTIONS[2]]
+        self.assertTrue(rows[0].startswith(qa_report.AUDIO_TASK))
+        self.assertIn('重切',rows[0])
+
+    def test_written_conclusion_cannot_override_an_invalid_machine_claim(self):
+        clip=self.listening_fixture()
+        original=json.loads((self.out/'exam.json').read_text(encoding='utf-8'))
+        original['sections'][0]['audio_alignment']['boundary']='machine_checked'
+        write(self.out/'exam.json',original)
+        clip.unlink()
+        items,report,_=qa_report.collect(self.out)
+        self.report().write_text(fill(qa_report.render(items,report)),encoding='utf-8')
+        result=qa_report.check(self.out)
+        self.assertEqual(result['status'],'needs_fix')
+        self.assertTrue(any('须重建后再验收' in problem for problem in result['problems']))
+
+    def test_question_only_claim_is_checked_even_with_a_handwritten_report(self):
+        clip=self.listening_fixture()
+        exam=json.loads((self.out/'exam.json').read_text(encoding='utf-8'))
+        section=exam['sections'][0]
+        sentence=section['paragraphs'][0]['text']
+        section['paragraphs'][0]['id']='p1'
+        section['audio_alignment']['words']=[
+            {'word':word,'start':1.05+i*.18,'end':1.18+i*.18} for i,word in enumerate(sentence.split())]
+        question_file=self.out/'Q1.wav'
+        question_file.write_bytes(clip.read_bytes())
+        section['questions']=[{'id':'1','audio':question_file.name,
+            'evidence':[{'paragraph_id':'p1','quote':'right segment'}],
+            'audio_context':{'verification_mode':'machine_checked','start':0,'end':1,'full_start':1,
+                             'full_end':2,'evidence_quotes':['right segment'],'context':sentence}}]
+        write(self.out/'exam.json',exam)
+        rows=qa_report.listening_rows(self.out)
+        self.assertIn('逐题切片已核验：1',rows[0])
+        question_file.unlink()
+        self.assertTrue(qa_report.listening_rows(self.out)[0].startswith(qa_report.AUDIO_REBUILD))
+        old='\n'.join(h+'\n- [x] 历史记录 —— 结论：已按当时的原件核对。' for h in qa_report.SECTIONS)
+        self.report().write_text(old,encoding='utf-8')
+        result=qa_report.check(self.out)
+        self.assertEqual(result['status'],'needs_fix')
+        self.assertTrue(any('须重建后再验收' in p for p in result['problems']))
+
+    def test_missing_agent_exception_cannot_be_silently_dropped(self):
+        self.listening_fixture();(self.out/'transcript.json').unlink()
+        items,report,_=qa_report.collect(self.out)
+        rendered=qa_report.render(items,report)
+        self.assertIn('【Agent 处理】L1',rendered)
+        self.assertIn('同源时间转写',rendered)
+        text='\n'.join(line for line in fill(rendered).splitlines() if '【Agent 处理】L1' not in line)
+        self.report().write_text(text,encoding='utf-8')
+        self.assertEqual(qa_report.check(self.out)['status'],'needs_fix')
+
+    def test_no_listening_is_completed_but_teaching_review_stays_required(self):
+        write(self.out/'exam.json',{'sections':[{'id':'A','kind':'reading'}]})
+        items,report,_=qa_report.collect(self.out)
+        rendered=qa_report.render(items,report)
+        self.report().write_text(rendered,encoding='utf-8')
+        self.assertIn('- [x] 【机器核验】听力范围',rendered)
+        self.assertEqual(qa_report.check(self.out)['concluded'],1)
+        text='\n'.join(line for line in fill(rendered).splitlines() if '第21题语义复核' not in line)
+        self.report().write_text(text,encoding='utf-8')
+        self.assertTrue(any('第21题语义复核' in problem for problem in qa_report.check(self.out)['problems']))
+
+    def test_existing_handwritten_review_keeps_its_own_conclusions(self):
+        text='\n'.join(heading+'\n- [x] 已有记录 —— 结论：人工按原件记录的审核判断。' for heading in qa_report.SECTIONS)
+        self.report().write_text(text,encoding='utf-8')
+        self.assertEqual(qa_report.check(self.out)['status'],'ok')
+        self.assertEqual(self.report().read_text(encoding='utf-8'),text)
 
     def test_collect_uses_real_evidence_not_a_blank_template(self):
         items,report,browser=qa_report.collect(self.out)

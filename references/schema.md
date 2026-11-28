@@ -99,9 +99,9 @@ UTF-8 JSON。内容字段为纯文本，模板统一转义。所有资源使用�
 
 音频路径通常不用手写：`build.py --audio-bundle WORK_AUDIO`（或自动识别 audio-work/audio-out）会按 section.id 与题号从切段清单注入 `full_audio`、`section.audio`、`section.audio_duration`、`section.audio_alignment`、`question.audio`、`question.audio_duration`、`question.audio_context`。手写路径仍然支持，用于老师直接交来一段音频的情况。
 
-- `section.audio_scope`：`text`（本 Text 分段音频）或 `full_paper`（整卷原音，未分段）。整卷档页面标签为“整卷原音（未分段）”。
+- `section.audio_scope`：`text`（本 Text 分段音频）或 `full_paper`（整卷原音，未分段）。整卷档页面标签为“整卷录音，尚未分段”。
 - `section.audio_note`：确实没有音频时写明缺项原因，页面显示该说明；既没有 audio 也没有 audio_note 会被构建阻断。
-- `section.audio_alignment`：`{mode, boundary, full_start, full_end, opening_quote, closing_quote, transcript_file, transcript_sha256}`。`boundary` 为 `verified`（切点已逐段试听核对）或 `auto_silence`（静音自动分段；页面标“边界待核对”，qa-report.md 必须逐段记录试听结果，`scripts/qa_report.py init OUTPUT` 会按这些段落生成待填条目，空着会被 `check` 与打包拒绝）；整卷原音未分段时由 `audio_wiring` 写 `not_split`，页面靠 `mode=unsegmented` 标“整卷原音（未分段）”。**`boundary` 缺失或取值不认识会被构建阻断**（`audio_alignment_boundary_missing`）——页面只在 `auto_silence`/未分段时标“边界待核对”，不写这个字段会让页面看起来像已核对；工具也不再替清单补默认值。
+- `section.audio_alignment` 记录 `mode, boundary, full_start, full_end, opening_quote, closing_quote, transcript_file, transcript_sha256`。独立同源转写、时间窗、原文首尾和实际切片全部通过自动比对时，`boundary` 为 `machine_checked`。构建和交付复算依据，字段值本身不能证明切片正确。`verified` 对应留有实际试听记录的旧清单。`auto_silence` 表示按录音停顿切出的候选，页面标“自动分段预览”，由生成端对齐并修复。`not_split` 与 `mode=unsegmented` 对应整卷原音，页面标“整卷录音，尚未分段”。缺失或未知分段状态会阻断构建（`audio_alignment_boundary_missing`）。
 - `question.audio` 可选：整卷档或未做逐题裁剪时不填，页面只显示该 Text 的播放器；填了就必须有 `audio_context.selection_reason`。
 
 section.blanks为`[{"paragraph_id":"L1-p1","start":19,"end":23,"question_ids":["1"],"purpose":"本空对应的答案依据或同义转述训练"}]`，用于听力精听。Python Unicode字符下标，右端不含，不重叠、不跨轮次，答案取原文切片。数组顺序决定逐空揭示顺序。切换挖空后，未揭示词不出现在可划选文本中；本段还有隐藏空时暂停显示该段译文。挖空必须落在转写原文里真实、完整的词上：不得遮空白或纯标点，也不得把单词截断；构建会拒绝空切片、半词与越界，避免"遮住关键词"变成随意划范围。
