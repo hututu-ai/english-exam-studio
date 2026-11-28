@@ -2,7 +2,7 @@
 """Audit source fidelity and delivery blockers separately from HTML structure."""
 import argparse,json,re,difflib,subprocess
 from pathlib import Path
-from audio_wiring import bundle_dir, wire_audio, sha256 as digest
+from audio_wiring import audio_material_hashes, bundle_dir, wire_audio, sha256 as digest
 from answers import answer_match
 from listening_boundaries import inspect as inspect_boundaries, machine_claim
 import section_kinds
@@ -21,21 +21,29 @@ def audit_exam(d,base,ledger_path=None,answer_key=None,audio_bundle=None):
         return fingerprints[key]
     def add(code,location,message):issues.append({'code':code,'location':location,'message':message})
     def warn(code,location,message):warnings.append({'code':code,'location':location,'message':message})
+    ledger_path=Path(ledger_path) if ledger_path is not None else base/'source-ledger.json'
+    ledger=json.loads(ledger_path.read_text(encoding='utf-8')) if ledger_path.is_file() else None
+    registered_audio=audio_material_hashes({'materials':(ledger or {}).get('sources',[])})
     audio_report=None
-    if any(section_kinds.is_listening(s) and not s.get('audio') for s in d.get('sections',[])):
-        directory=bundle_dir(base,audio_bundle)
+    listening=[s for s in d.get('sections',[]) if section_kinds.is_listening(s)]
+    bindings={(s.get('audio_alignment') or {}).get('bundle_source_sha256') for s in listening}-{None}
+    stale_bindings=registered_audio and not bindings.issubset(registered_audio)
+    needs_wiring=stale_bindings or any(not s.get('audio') or s.get('audio_scope')=='full_paper' for s in listening)
+    if listening and (audio_bundle or needs_wiring):
+        known=registered_audio
+        if not known and not audio_bundle:
+            original=base/(d.get('full_audio_source') or d.get('full_audio') or '')
+            if original.is_file():known={file_digest(original)}
+        directory=bundle_dir(base,audio_bundle,known)
         if directory:audio_report=wire_audio(d,base,directory)
     secs=d.get('sections',[]);numeric=[int(q['id']) for s in secs for q in s.get('questions',[]) if str(q.get('id','')).isdigit()]
     if numeric!=sorted(numeric):add('question_order','sections','章节/题目顺序未按原卷题号递增；禁止按字符串排序 L1,L10,L2')
     candidates=[s for s in secs if machine_claim(s) or (s.get('audio_alignment') or {}).get('boundary')=='auto_silence']
     checks=inspect_boundaries({**d,'sections':candidates},base,confined=False)
     boundary_checks={row['section_id']:row for row in checks['sections']}
-    ledger=None
-    if ledger_path is None:ledger_path=base/'source-ledger.json'
-    ledger_path=Path(ledger_path)
-    if not ledger_path.is_file():add('source_ledger_missing','sources','缺少独立核对的 source-ledger.json；先读取原卷和答案，不能从成品反向生成台账')
+    if ledger is None:add('source_ledger_missing','sources','缺少独立核对的 source-ledger.json；先读取原卷和答案，不能从成品反向生成台账')
     else:
-        ledger=json.loads(ledger_path.read_text(encoding='utf-8'));sources=ledger.get('sources',[])
+        sources=ledger.get('sources',[])
         if any(q.get('answer_status')=='official' for s in secs for q in s.get('questions',[])) and not any(x.get('role')=='answers' for x in sources):add('official_answer_file','sources','官方答案必须关联role=answers的原始答案文件')
         if not sources:add('source_files_missing','sources','台账必须保留原始材料路径、用途和SHA256')
         for source in sources:
@@ -57,6 +65,11 @@ def audit_exam(d,base,ledger_path=None,answer_key=None,audio_bundle=None):
             else:
                 path=ledger_path.parent/source.get('path','')
                 if not path.is_file() or file_digest(path)!=source.get('sha256'):add('source_hash',source.get('path',''),'原始材料缺失或指纹不符')
+        original=d.get('full_audio_source') or d.get('full_audio')
+        if listening and original and registered_audio:
+            path=base/original
+            if not path.is_file() or file_digest(path) not in registered_audio:
+                add('audio_source_not_registered','full_audio','课件整卷录音与原件台账登记的指纹不符')
         expected=ledger.get('sections',[])
         scope=d.get('generation_scope',{})
         if scope.get('partial'):
@@ -142,7 +155,7 @@ def audit_exam(d,base,ledger_path=None,answer_key=None,audio_bundle=None):
                     if boundary=='auto_silence':warn('audio_alignment_auto_silence',sid,'缺少同源时间转写，生成端先补齐该组证据并重新核验');continue
                     add('audio_transcript_hash',sid,'转写证据缺失');continue
                 if file_digest(path)!=alignment.get('transcript_sha256'):add('audio_transcript_hash',sid,'转写证据指纹不符');continue
-                tr=json.loads(path.read_text(encoding='utf-8'));full=base/d.get('full_audio','')
+                tr=json.loads(path.read_text(encoding='utf-8'));full=base/(d.get('full_audio_source') or d.get('full_audio',''))
                 if not full.is_file() or tr.get('source_audio_sha256')!=file_digest(full):add('transcript_source_audio',sid,'转写未关联到本卷完整原音指纹')
                 if boundary=='auto_silence':warn('audio_alignment_auto_silence',sid,'切点由静音自动分段产生，生成端须先重新对齐该组并在 qa-report.md 记录未解决问题')
                 selected=[r for r in tr.get('segments',[]) if r.get('end',0)>start and r.get('start',0)<end]

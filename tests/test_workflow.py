@@ -102,11 +102,14 @@ class Workflow(unittest.TestCase):
             output=io.StringIO()
             # 固定安装状态：doctor 在安装不完整时只报 installation 并提前返回（这是设计），
             # 不该让"工作树刚改过、还没重新打包"影响这个测能力档位的用例。
-            with patch('speech_runtime.choose',return_value={'status':'needs_setup','backend':'whisperx'}),patch.object(sys,'argv',['doctor.py','--json']),patch.object(check_install,'check',return_value={'status':'complete','version':'fixture','checked_files':0,'errors':[]}),patch.object(doctor,'tool',side_effect=lambda *names:names[0]),patch.object(doctor,'find_models',return_value=[{'path':'ggml-base.bin','size_gb':.15}]),patch.object(doctor,'first_line',side_effect=['ffmpeg version test','ffprobe version test' if probe_ok else '', 'usage: whisper' if asr_ok else '']),patch.object(doctor,'full_output',return_value='libmp3lame' if mp3 else 'aac'),contextlib.redirect_stdout(output):
+            with patch('speech_runtime.probe',return_value={'status':'needs_setup','next_step':'prepare'}),patch.object(sys,'argv',['doctor.py','--json']),patch.object(check_install,'check',return_value={'status':'complete','version':'fixture','checked_files':0,'errors':[]}),patch.object(doctor,'tool',side_effect=lambda *names:names[0]),patch.object(doctor,'find_models',return_value=[{'path':'ggml-base.bin','size_gb':.15}]),patch.object(doctor,'first_line',side_effect=['ffmpeg version test','ffprobe version test' if probe_ok else '', 'usage: whisper' if asr_ok else '']),patch.object(doctor,'full_output',return_value='libmp3lame' if mp3 else 'aac'),contextlib.redirect_stdout(output):
                 doctor.main()
             report=json.loads(output.getvalue())
             self.assertEqual(report['legacy_capability'],expected)
-            self.assertEqual(report['capability'],'no_ffmpeg' if expected=='no_ffmpeg' else 'whisperx_needs_setup')
+            self.assertEqual(report['capability'],{'no_ffmpeg':'no_ffmpeg','full_auto':'whisper_cpp_ready','silence_only':'whisperx_needs_setup'}[expected])
+            if expected=='full_auto':
+                self.assertEqual(report['speech_backend']['backend'],'whisper.cpp')
+                self.assertIn('listening_pipeline.py run',report['next_step'])
 
     def test_scope_keeps_expected_coverage_and_skips_unselected_invalid_section(self):
         d=copy.deepcopy(self.exam)

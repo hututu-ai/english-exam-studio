@@ -168,4 +168,181 @@ class WireAudio(unittest.TestCase):
                         'audio_alignment':{'mode':'unsegmented','boundary':'not_split'}}]}
         report=quality_gate.audit_exam(d,self.f.src)
         self.assertNotIn('audio_alignment_boundary_missing',[e['code'] for e in report['errors']])
+
+class RealBundleBinding(unittest.TestCase):
+    """Run a real cut once for each recording, then isolate the files each test changes."""
+    @classmethod
+    def setUpClass(cls):
+        import contextlib, io, math, struct, wave
+        from types import SimpleNamespace
+        from audio import cut
+        from platform_tools import find_tool
+        if not all(find_tool(tool) for tool in ('ffmpeg','ffprobe')):
+            raise unittest.SkipTest('需要 FFmpeg 和 ffprobe')
+        workspace=tempfile.TemporaryDirectory(prefix='听力绑定原件 ')
+        cls.addClassCleanup(workspace.cleanup)
+        cls.materials=Path(workspace.name).resolve()
+        for name,hz in [('第一份 录音',440),('第二份 录音',880)]:
+            source=cls.materials/(name+'.wav')
+            bundle=cls.materials/name
+            samples=b''.join(struct.pack('<h',round(11000*math.sin(2*math.pi*hz*i/8000))) for i in range(48000))
+            with wave.open(str(source),'wb') as recording:
+                recording.setparams((1,2,8000,0,'NONE',''))
+                recording.writeframes(samples)
+            for kind,destination,sid,start,end in [('text',bundle,'TEXT-A',2,5),('question',bundle/'questions','Q1',3,4)]:
+                row={'id':sid,'question_ids':['1'],'start':start,'end':end,'verified':True,'evidence':'已核对本题所需的完整语境'}
+                path=cls.materials/(name+kind+'.json')
+                path.write_text(json.dumps({'kind':kind,'expected_count':1,'segments':[row]}),encoding='utf-8')
+                with contextlib.redirect_stderr(io.StringIO()):
+                    cut(SimpleNamespace(input=str(source),out=str(destination),manifest=str(path),transcript=None,
+                                        resume=False,allow_unverified=False,threads=2,jobs=1))
+
+    def setUp(self):
+        import shutil
+        temp=tempfile.TemporaryDirectory(prefix='双语 路径 ')
+        self.addCleanup(temp.cleanup)
+        self.root=Path(temp.name).resolve()
+        shutil.copytree(self.materials,self.root,dirs_exist_ok=True)
+        self.first=self.root/'第一份 录音';self.second=self.root/'第二份 录音'
+        self.original=self.first.with_suffix('.wav');self.updated=self.second.with_suffix('.wav')
+        self.doc={'sections':[{'id':'L1','kind':'listening','questions':[{'id':'1'}]}]}
+        self.section=self.doc['sections'][0];self.q=self.section['questions'][0]
+
+    def wire(self,bundle):
+        audio_wiring.wire_audio(self.doc,self.root,bundle)
+
+    def test_alias_and_rebinding_update_all_three_players(self):
+        from copy import deepcopy
+        from listening_delivery import check
+        from quality_gate import audit_exam
+        self.wire(self.first)
+        self.assertEqual((self.q['audio_context']['start'],self.q['audio_context']['end']),(1,2))
+        self.assertNotEqual(audio_wiring.sha256(self.first/'questions/Q1.mp3'),audio_wiring.sha256(self.second/'questions/Q1.mp3'))
+        plan={'materials':[{'role':'audio','sha256':audio_wiring.sha256(self.original)}]}
+        self.assertEqual(check(self.doc,plan,self.root)['status'],'segmented')
+        ledger=self.root/'ledger.json'
+        ledger.write_text(json.dumps({'sources':[dict(plan['materials'][0],path=self.original.name)],'sections':[]}),encoding='utf-8')
+        audited=deepcopy(self.doc)
+        report=audit_exam(audited,self.root,ledger_path=ledger,audio_bundle=self.second)
+        self.assertEqual((self.root/audited['full_audio']).resolve(),self.second/'full.wav')
+        self.assertIn('audio_source_not_registered',[error['code'] for error in report['errors']])
+        self.wire(self.second)
+        self.assertEqual((self.root/self.doc['full_audio']).resolve(),self.second/'full.wav')
+        self.assertEqual((self.root/self.section['audio']).resolve(),self.second/'TEXT-A.mp3')
+        self.assertEqual((self.root/self.q['audio']).resolve(),self.second/'questions/Q1.mp3')
+        with self.assertRaisesRegex(ValueError,'课件整卷原音与本次教师计划登记的录音指纹不符'):
+            check(self.doc,plan,self.root)
+        plan['materials'][0]['sha256']=audio_wiring.sha256(self.updated)
+        self.assertEqual(check(self.doc,plan,self.root)['status'],'segmented')
+        (self.second/'questions/segments.json').unlink()
+        self.wire(self.second)
+        self.assertNotIn('audio',self.q)
+
+    def test_discovery_matches_current_plan_and_quality_ledger(self):
+        import shutil
+        from quality_gate import audit_exam
+        stale=self.root/'audio-work';current=self.root/'audio-out'
+        shutil.copytree(self.first,stale);shutil.copytree(self.second,current)
+        fingerprint=audio_wiring.sha256(self.updated)
+        registered={'role':'audio','sha256':fingerprint,'path':self.updated.name}
+        plan={'materials':[registered,{'role':'paper','sha256':'0'*64}]}
+        hashes=audio_wiring.audio_material_hashes(plan)
+        self.assertEqual(hashes,{fingerprint})
+        self.assertEqual(audio_wiring.audio_material_hashes(None),set())
+        self.assertEqual(audio_wiring.bundle_dir(self.root),stale)
+        self.assertEqual(audio_wiring.bundle_dir(self.root,source_hashes=hashes),current)
+        self.assertEqual(audio_wiring.bundle_dir(self.root,stale,hashes),stale)
+        self.assertIsNone(audio_wiring.bundle_dir(self.root,source_hashes={'0'*64}))
+        ledger=self.root/'source-ledger.json'
+        ledger.write_text(json.dumps({'sources':[registered],'sections':[]}),encoding='utf-8')
+        self.wire(self.first)  # the stored binding also came from last year's automatic build
+        report=audit_exam(self.doc,self.root)
+        self.assertEqual(Path(report['audio_wiring']['bundle']),current)
+        self.assertEqual((self.root/self.q['audio']).resolve(),current/'questions/Q1.mp3')
+        # Older manifests can prove provenance using an unconverted full copy on disk.
+        manifest=current/'segments.json';legacy=json.loads(manifest.read_bytes())
+        legacy.pop('source_audio_sha256')
+        manifest.write_text(json.dumps(legacy),encoding='utf-8')
+        self.assertEqual(audio_wiring.bundle_dir(self.root,source_hashes=hashes),current)
+        shutil.copyfile(self.original,current/'full.wav')
+        self.assertIsNone(audio_wiring.bundle_dir(self.root,source_hashes=hashes))
+        # A manually bound, current recording remains usable when no auto bundle matches.
+        self.doc['full_audio']=self.updated.name
+        self.section['audio']=str(self.second/'TEXT-A.mp3')
+        self.q['audio']=str(self.second/'questions/Q1.mp3')
+        self.assertIsNone(audit_exam(self.doc,self.root)['audio_wiring'])
+        self.assertEqual(self.section['audio'],str(self.second/'TEXT-A.mp3'))
+
+    def test_relocated_same_recording_uses_the_new_bundle_paths(self):
+        import shutil
+        moved=self.root/'移动 后'
+        self.wire(self.first)
+        shutil.copytree(self.first,moved)
+        self.wire(moved)
+        shutil.rmtree(self.first)
+        self.assertTrue(all((self.root/name).is_file() for name in
+                            (self.doc['full_audio'],self.section['audio'],self.q['audio'])))
+
+    def test_converted_cut_keeps_the_exact_original_for_transcript_binding(self):
+        import contextlib, io, subprocess
+        from types import SimpleNamespace
+        from audio import cut
+        from platform_tools import ffmpeg_bin
+        source=self.root/'非浏览器 原音.aiff'
+        subprocess.run([ffmpeg_bin(),'-v','error','-i',str(self.original),str(source)],check=True)
+        bundle=self.root/'已转码'
+        row={'id':'L1','question_ids':['1'],'start':2,'end':5,'verified':True,'evidence':'题组依据'}
+        manifest=self.root/'时间窗.json'
+        manifest.write_text(json.dumps({'kind':'text','expected_count':1,'segments':[row]}),encoding='utf-8')
+        with contextlib.redirect_stderr(io.StringIO()):
+            cut(SimpleNamespace(input=str(source),out=str(bundle),manifest=str(manifest),transcript=None,
+                                resume=False,allow_unverified=False,threads=2,jobs=1))
+        fingerprint=audio_wiring.sha256(source)
+        self.assertNotEqual(audio_wiring.sha256(bundle/'full.mp3'),fingerprint)
+        (bundle/'transcript.json').write_text(json.dumps({'source_audio_sha256':fingerprint}),encoding='utf-8')
+        self.wire(bundle)
+        self.assertEqual((self.root/self.doc['full_audio']).resolve(),source)
+        self.assertEqual((self.root/self.section['audio_alignment']['transcript_file']).resolve(),bundle/'transcript.json')
+
+    def test_mixed_recordings_are_rejected(self):
+        import shutil
+        self.doc['full_audio']=self.original.name
+        with self.assertRaisesRegex(ValueError,'题稿指定的整卷录音与切片清单不一致'):
+            self.wire(self.second)
+        self.doc.pop('full_audio')
+        shutil.copytree(self.first/'questions',self.second/'questions',dirs_exist_ok=True)
+        with self.assertRaisesRegex(ValueError,'题组与逐题切片来自不同原音'):
+            self.wire(self.second)
+        reading={'sections':[{'id':'R','kind':'reading','questions':[]}]}
+        audio_wiring.wire_audio(reading,self.root,self.second)
+        self.assertNotIn('full_audio',reading)
+        manifest=self.second/'segments.json'
+        saved=manifest.read_bytes();manifest.unlink()
+        self.doc['full_audio']=self.updated.name
+        with self.assertRaisesRegex(ValueError,'逐题清单与题稿的整卷原音指纹不符'):
+            self.wire(self.second)
+        manifest.write_bytes(saved)
+        (self.second/'questions/segments.json').unlink()
+        shutil.copyfile(self.original,self.second/'full.wav')
+        with self.assertRaisesRegex(ValueError,'题组清单与当前整卷原音指纹不符'):
+            self.wire(self.second)
+
+    def test_ambiguous_question_mapping_and_out_of_window_are_rejected(self):
+        from copy import deepcopy
+        groups=self.second/'segments.json';questions=self.second/'questions/segments.json'
+        def rejects(manifest,rows,error):
+            data=json.loads(manifest.read_bytes())
+            manifest.write_text(json.dumps(dict(data,segments=rows)),encoding='utf-8')
+            try:
+                with self.assertRaisesRegex(ValueError,error):
+                    audio_wiring.wire_audio(deepcopy(self.doc),self.root,self.second)
+            finally:manifest.write_text(json.dumps(data),encoding='utf-8')
+        group=json.loads(groups.read_bytes())['segments'][0]
+        question=json.loads(questions.read_bytes())['segments'][0]
+        rejects(groups,[dict(group,question_ids=['9'])],'题号与切片清单的题组不一致')
+        rejects(groups,[group,dict(group,id='EXTRA')],'题号跨越多个切片清单题组')
+        rejects(questions,[dict(question,start=1,end=2)],'题的原音时间窗超出所属题组')
+        rejects(questions,[dict(question,group_id='WRONG')],'题的切片所属题组与题稿不一致')
+        rejects(questions,[question,dict(question,id='renamed')],'题对应多份逐题切片')
+
 if __name__=='__main__':unittest.main()

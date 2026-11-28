@@ -1,8 +1,16 @@
-# 统一 WhisperX 处理链路
+# 从整段原音到逐题精听
 
-本次有听力才使用。先问范围与功能；已有原音指纹一致的时间转写先复用。官方 CPU 使用方式与安装说明：https://github.com/m-bain/whisperX 。使用现有后端时，不因为 whisper.cpp 缺失再安装一套。
+正式入口是 `scripts/listening_pipeline.py run`。输入本次已选试题、材料登记和完整原音。生成者准备题组原文、题号与本题证据；已有答案册原文可直接用。缺书面原文时，先结合实际转写、题卷与题号提示确认归属；无法确认时保留受影响题号并继续查证。教师无需准备字幕或时间轴。
 
-## 1. 探测与按需准备
+## 1. 选用已有的转写环境
+
+准备好 FFmpeg 与 ffprobe 后，可以直接运行下面的命令。默认优先使用已安装的 whisper.cpp 和本地模型，两者未就绪时再探测 WhisperX。显式指定 WhisperX 的 Python 或模型名时，使用 WhisperX；指定本地 `.bin` 模型时，使用 whisper.cpp。WhisperX 能导入只表明 Python 包可用，模型与实际识别以短音频试跑结果为准。已有 whisper.cpp 且希望指定模型时，再在命令末尾加 `--model "/path/to/ggml-base.en.bin"`，替换为实际路径。
+
+```bash
+python3 scripts/listening_pipeline.py run --audio WORK/原音.mp3 --exam WORK/exam.json --plan WORK/generation-plan.json --source-ledger WORK/source-ledger.json --out WORK/listening --seconds 600
+```
+
+whisper.cpp 路径解码原音并从实际识别结果取得词级时间。只安装了可执行文件时仍需准备模型；现有时间记录只到整句、缺少逐词定位时，流程会尝试 WhisperX 对齐。已有 WhisperX 环境可用下面的命令探测与按需准备。
 
 ```bash
 python3 scripts/speech_runtime.py probe
@@ -26,9 +34,9 @@ python3 scripts/speech_runtime.py prepare --install-approved --python 现有Pyth
 python3 scripts/listening_pipeline.py run --audio WORK/原音.mp3 --exam WORK/exam.json --plan WORK/generation-plan.json --source-ledger WORK/source-ledger.json --python 环境中的Python --cache 用户目录/speech-cache --out WORK/listening --seconds 600
 ```
 
-没有时间转写时：先真实处理25秒，成功再跑整卷，使用 CPU/int8/Silero VAD，不调用需要个人 token 的说话人分离。脚本记录失败阶段、实际错误与用时。
+WhisperX 从原音转写时，先试跑 25 秒，再处理完整录音，使用 CPU/int8/Silero VAD。脚本记录失败阶段、实际错误与用时。
 
-已有同源时间转写时，加 `--transcript WORK/transcript.json`；严格检查原音指纹与时间范围，跳过 ASR 和短转写，直接查找题组窗口。此时仍需 WhisperX 做精确对齐，已有完整逐词结果可由原有复用流程直接使用。
+已有同源时间转写时，加 `--transcript WORK/transcript.json`；严格检查原音指纹与时间范围，直接查找题组窗口。有真实词级时间的转写可复用；只有整句时间时，再由 WhisperX 完成逐词对齐。
 
 窗口按答案册原文与录音转写匹配，排除中文开场指令，重复朗读保留一遍并记录候选。`windows.json` 是候选，不是人工精确时间。匹配失败时不给假秒数；Agent 核对实际录音并修订窗口、原文规范化（金额、缩写、数字）。将同源修订窗口用 `--windows WORK/windows-reviewed.json` 继续执行，不从头重做。
 
@@ -40,7 +48,7 @@ python3 scripts/listening_pipeline.py run --audio WORK/原音.mp3 --exam WORK/ex
 
 ## 3. 同源证据核验、裁剪与播放
 
-题组原文、同源转写、逐词时间及本题证据引句都通过严格比对时，`cuts-candidates.json` 的状态变为 `ready_to_cut`。保持该清单与 `transcript.json`、`aligned.json`、`selected-exam.json` 在同一工作目录。下列命令会复核指纹、重算题组及每题切点，再执行裁剪。
+题组原文、同源转写、逐词时间及本题证据引句都通过严格比对时，`cuts-candidates.json` 的状态变为 `ready_to_cut`。保留该清单、同目录的 `transcript.json` 和 `aligned.json`，以及这次的试题、原件与生成计划。下列命令会复核指纹、重算题组及每题切点，再执行裁剪。
 
 ```bash
 python3 scripts/listening_pipeline.py cut --audio WORK/原音.mp3 --manifest WORK/listening/cuts-candidates.json --out WORK/audio-out

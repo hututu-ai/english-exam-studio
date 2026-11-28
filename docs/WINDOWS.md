@@ -136,18 +136,20 @@ py -3 scripts\doctor.py --minutes 20
 
 把 `--minutes` 换成本次听力的实际总时长（分钟）。它只用于粗估转写耗时，不是完成时限，也不代表固定时长承诺。
 
-重点看输出 JSON 里的 `capability` 字段，它直接决定听力走哪一档：
+查看输出里的 `capability`，由生成者按当前环境处理。
 
-| capability | 含义 | 听力怎么走 |
+| capability | 含义 | 接下来做什么 |
 | --- | --- | --- |
-| `full_auto` | ffmpeg/ffprobe 可运行且有 MP3 编码器，whisper 可执行文件与本地模型都在 | 每个 Text、每道题自动分段，边界仍需核对 |
-| `silence_only` | ffmpeg 可用，但没有可用的 whisper（未安装、名字不对或不在 PATH、或没有模型） | 静音候选分段，边界标"待人工核对" |
-| `no_ffmpeg` | ffmpeg/ffprobe 缺失、不能运行，或缺少 libmp3lame 编码器 | 整卷原音未分段，必须在浏览器里实际验证能播 |
+| `whisper_cpp_ready` | 已找到 whisper.cpp、兼容模型与媒体工具 | 用本次原音和试题运行听力流程 |
+| `whisperx_package_ready` | WhisperX 包可导入 | 用短录音验证识别与对齐模型，再处理完整原音 |
+| `whisperx_needs_setup` | 暂无就绪的转写后端 | 先复用同源转写或在授权范围内准备相应后端 |
+| `no_ffmpeg` | 媒体工具或所需 MP3 编码器不可用 | 修复后重试裁剪，保留已完成的文字与转写 |
+
+旧报告里的 `full_auto`、`silence_only` 是旧版探测分类。环境就绪后仍要核验本卷题号、证据和切片。
 
 同时留意这些字段：`ffmpeg_runnable`、`ffprobe_runnable`、`mp3_encoder`、`whisper_runnable`、`asr_models`、`console_encoding`、`python_ok`。Windows 上报告还会附一条"装完 ffmpeg/whisper 后重开终端让 PATH 生效"的提示。
 
 - `capability=no_ffmpeg` 且 `mp3_encoder=false`：当前 ffmpeg 不能导出 MP3。不要把 AAC 当成 MP3 交付；换一个带 libmp3lame 的构建，或明确交付未分段原音。
-- `capability=silence_only` 时，doctor 的 `next_step` 会是 `py -3 scripts\prepare_whisper.py`。是否准备 Whisper 由老师决定，不静默降级，也不因为缺转写就删掉听力章节。
 - 判定标准：能说清这次走哪一档、依据是哪个字段。不能只看"doctor 没报错"就宣布环境就绪。
 
 ## 5. 小样构建：用自带原创示例练手

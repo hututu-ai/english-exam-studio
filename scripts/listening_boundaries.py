@@ -13,12 +13,18 @@ from audio_wiring import sha256
 from platform_tools import ffmpeg_bin
 from section_kinds import is_listening
 
-WORDS = re.compile(r"[^\W_]+(?:['’][^\W_]+)*")
+DOTTED_ABBREVIATION = re.compile(r"(?<!\w)(?ai:ph\.d|[a-z](?:\.[a-z])+)(?!\w)")
+WORDS = re.compile(DOTTED_ABBREVIATION.pattern + r"|[^\W_]+(?:['’][^\W_]+)*")
 SPEAKER = re.compile(r'^\s*(?:W|M|Woman|Man):\s*', re.I | re.M)
 
 
+def normalize_abbreviations(text):
+    """Unify Ph.D./PhD and U.S./US while preserving sentence punctuation and numbers."""
+    return DOTTED_ABBREVIATION.sub(lambda match: match[0].replace('.', ''), text)
+
+
 def tokens(text):
-    return WORDS.findall(text.lower().replace('’', "'"))
+    return WORDS.findall(normalize_abbreviations(text).lower().replace('’', "'"))
 
 
 def check_window(paragraphs, transcript_rows, start, end):
@@ -73,6 +79,27 @@ def check_wav(full, clip, start, end):
         if not has_signal:
             raise ValueError('当前窗口全为静音，无法确认实际语音边界')
     return 'pcm_frames'
+
+
+def encode_playback_mp3(source, destination, encoder):
+    """Create the complete, browser-compatible copy of a recording."""
+    try:
+        result = subprocess.run([encoder, '-nostdin', '-y', '-v', 'error', '-i', str(source),
+                                 '-map', '0:a:0', '-map_metadata', '-1', '-c:a', 'libmp3lame',
+                                 '-b:a', '128k', str(destination)], capture_output=True, timeout=180)
+    except subprocess.TimeoutExpired as error:
+        raise ValueError('兼容音频转换超过 180 秒，已停止') from error
+    if result.returncode:
+        raise ValueError('兼容音频转换失败：' + result.stderr.decode(errors='replace')[-2000:])
+
+
+@lru_cache(maxsize=8)
+def playback_digest(source, source_hash, encoder):
+    """The source digest in the key prevents stale matches when a file is replaced."""
+    with tempfile.TemporaryDirectory(prefix='exam-playback-') as directory:
+        expected = Path(directory) / 'full.mp3'
+        encode_playback_mp3(source, expected, encoder)
+        return sha256(expected)
 
 
 @lru_cache(maxsize=64)
@@ -171,7 +198,12 @@ def inspect(document, base, *, confined=True):
             row.update(status='not_segmented', reason='当前交付使用整卷原音，没有独立题组切点')
             continue
         try:
-            full = resource(document.get('full_audio'), '整卷原音')
+            playable = resource(document.get('full_audio'), '整卷播放录音')
+            full = playable
+            if document.get('full_audio_source'):
+                full = resource(document['full_audio_source'], '转码前的整卷原音')
+                if playable != full and digest(playable) != playback_digest(full, digest(full), ffmpeg_bin()):
+                    raise ValueError('整卷播放录音与转码前的原音不符，请重新生成播放副本')
             clip = resource(section.get('audio'), '题组切片')
             evidence = resource(alignment.get('transcript_file'), '同源时间转写')
             source_hash, transcript_hash = digest(full), digest(evidence)

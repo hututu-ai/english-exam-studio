@@ -82,8 +82,12 @@ def find_silences(path,noise_db='-35dB',min_len=0.6):
     try:r=subprocess.run([ffmpeg_bin(),'-hide_banner','-i',str(path),'-af',f'silencedetect=n={noise_db}:d={min_len}','-f','null','-'],timeout=300,capture_output=True,text=True,encoding="utf-8",errors="replace")
     except FileNotFoundError as error:raise ValueError('找不到 ffmpeg。'+install_hints()['ffmpeg']) from error
     if r.returncode:raise ValueError(r.stderr[-2000:])
+    return silence_intervals(r.stderr)
+
+def silence_intervals(stderr):
+    """Parse FFmpeg's measured start/end pairs for silence detection."""
     sil=[];start=None
-    for line in r.stderr.splitlines():
+    for line in stderr.splitlines():
         m=re.search(r'silence_start: ([\d.]+)',line)
         if m:start=float(m[1])
         m=re.search(r'silence_end: ([\d.]+)',line)
@@ -113,9 +117,38 @@ def whisper_supports_no_gpu():
         DEVICE['supports_no_gpu']='-ng' in text or '--no-gpu' in text
     return DEVICE['supports_no_gpu']
 
-def whisper_rows(wav,model,language,out_stem,threads,timeout,no_gpu=False,retry=True):
+def cpp_word_rows(result):
+    """Keep collapsed words in an explicitly coarse row, without assigning them a duration."""
+    rows=[];pending=[]
+    for index,item in enumerate(result.get('transcription',[]),1):
+        text=item.get('text','').strip()
+        if not text:continue
+        offsets=item.get('offsets') or {}
+        a,b=offsets.get('from'),offsets.get('to')
+        if any(type(n) not in (int,float) or not math.isfinite(n) for n in (a,b)) or not 0<=a<=b:
+            raise ValueError(f'识别结果第 {index} 段缺少有效词时间：{text}')
+        if a==b:
+            pending.append((text,a/1000))
+            continue
+        row={'text':text,'start':a/1000,'end':b/1000}
+        if pending:
+            row['unresolved_words']=[t for t,_ in pending]
+            row['text']=' '.join(row['unresolved_words']+[text])
+            row['start']=min(row['start'],pending[0][1]);pending=[]
+        elif len(text.split())==1:
+            row['words']=[{'word':text,'start':row['start'],'end':row['end']}]
+        rows.append(row)
+    if pending:
+        if not rows:raise ValueError('识别有文字但整段缺少有效词时间，请重新对齐')
+        row=rows[-1];missing=[t for t,_ in pending]
+        row.pop('words',None);row.setdefault('unresolved_words',[]).extend(missing)
+        row['text']+=' '+' '.join(missing);row['end']=max(row['end'],pending[-1][1])
+    return transcript({'segments':rows})
+
+def whisper_rows(wav,model,language,out_stem,threads,timeout,no_gpu=False,retry=True,word_times=False):
     flags=['-ng'] if (no_gpu or DEVICE['mode']=='cpu') else []
     command=[whisper_exe(),'-m',model,'-f',str(wav),'-l',language,'-oj','-of',str(out_stem),'-np','-t',threads]+flags
+    if word_times:command+=['-ml','1','-sow']
     output=Path(str(out_stem)+'.json')
     if output.exists():output.unlink()
     try:
@@ -125,9 +158,48 @@ def whisper_rows(wav,model,language,out_stem,threads,timeout,no_gpu=False,retry=
         if retry and not flags and whisper_supports_no_gpu():
             progress('whisper 的 GPU 后端失败（常见于容器/无显卡/沙箱环境），自动改用 -ng 重新转写')
             DEVICE['mode']='cpu'
-            return whisper_rows(wav,model,language,out_stem,threads,timeout,no_gpu=True,retry=False)
+            return whisper_rows(wav,model,language,out_stem,threads,timeout,no_gpu=True,retry=False,word_times=word_times)
         raise
-    rows=transcript(json.loads(output.read_text(encoding='utf-8')))
+    result=json.loads(output.read_text(encoding='utf-8'))
+    rows=cpp_word_rows(result) if word_times else transcript(result)
+    if not rows:raise ValueError('Whisper 返回空转写，不能标为已完成识别')
+    return rows
+
+def cpp_batch_words(wav,spans,model,threads,timeout,no_gpu):
+    """Submit time-isolated WAVs in batches so the model is not reloaded for every pause."""
+    import time
+    deadline=time.monotonic()+timeout
+    pieces=[]
+    with wave.open(str(wav),'rb') as src:
+        rate=src.getframerate()
+        for index,(start,end) in enumerate(spans):
+            left,right=round(start*rate),min(src.getnframes(),round(end*rate))
+            if right<=left:continue
+            name=Path(wav).with_name(f'speech-{index}.wav')
+            with wave.open(str(name),'wb') as part:
+                part.setparams(src.getparams());src.setpos(left)
+                remaining=right-left
+                while remaining:
+                    count=min(remaining,65536);part.writeframesraw(src.readframes(count));remaining-=count
+            pieces.append((name,left/rate,(right-left)/rate))
+    rows=[]
+    # Small batches also fit Windows' command line limit for long absolute paths.
+    for first in range(0,len(pieces),24):
+        batch=pieces[first:first+24]
+        command=[whisper_exe(),'-m',model,'-l','en','-oj','-ml',1,'-sow','-np','-t',threads]
+        if no_gpu:command.append('-ng')
+        budget=deadline-time.monotonic()
+        if budget<=0:raise ValueError('转写时间预算已用完，请延长 --seconds 后重试')
+        output=run(command+[path for path,_,_ in batch],timeout=budget,include_stderr=True)
+        for path,offset,length in batch:
+            data=Path(str(path)+'.json')
+            if not data.is_file():raise ValueError('Whisper 未生成转写文件：'+path.name+' '+output[-450:])
+            for row in cpp_word_rows(json.loads(data.read_text(encoding='utf-8'))):
+                if row['end']>length+.05:raise ValueError('识别词时间超出当前语音区间，请重新解码并识别')
+                row['start']+=offset;row['end']+=offset
+                for word in row.get('words',[]):
+                    word['start']+=offset;word['end']+=offset
+                rows.append(row)
     if not rows:raise ValueError('Whisper 返回空转写，不能标为已完成识别')
     return rows
 

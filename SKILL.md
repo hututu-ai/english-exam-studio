@@ -57,7 +57,7 @@ examples_en:
 
 执行 [新建、重建与内容复核](references/reliable-generation.md)。新建必须使用绑定本次原件指纹与真实教师回答的计划，并传入独立教学复核记录；`build.py` 缺 --plan / --review 会停止。重建使用 --rebuild-from 明确沿用旧计划，换卷重新确认。不得直接调用内部 `_render` 绕过任务入口。
 
-有听力时执行 [统一 WhisperX 链路](references/whisperx-workflow.md)，使用 speech_runtime.py → listening_pipeline.py。自检同样识别 WhisperX 环境，不因 whisper.cpp 缺失安装另一套。无听力用 doctor.py --no-listening。候选窗口、对齐成功、试听复核、浏览器播放是不同状态。
+有听力时按[原音转写与逐题切片流程](references/whisperx-workflow.md)运行 listening_pipeline.py。没有同源时间转写就从整段原音开始，可用 WhisperX，或已安装的 whisper.cpp 配本地模型。助手从题卷、听力原文或经核对的转写建立题组和逐题引句；只有录音时先取得内容和题号依据，不向教师索要时间轴。无听力用 doctor.py --no-listening。候选窗口、对齐成功、试听复核、浏览器播放是不同状态。
 
 背景需要已抓取来源正文与逐字摘录；词义、篇章结构与精听挖空均须执行 teaching_review.py 的独立内容复核。Agent 做第二遍实际判断，不要求老师填写 JSON，不假装程序能够自动保证所有语义正确。
 
@@ -112,7 +112,7 @@ python3 scripts/host_probe.py --json
 
 > 只在**交付或答疑**时读（Windows/手机打开、微信预览这类问题）；只写教学内容时可以跳过。
 
-读取 [Windows 与手机适配](references/platforms.md)。脚本在 Windows / macOS / Linux 上同一套代码：可执行文件按 `whisper-cli(.exe)`、`whisper(.exe)`、`main(.exe)` 依次查找，控制台强制 UTF-8 输出（避免中文报错在 cp936/cp1252 上崩掉），跨盘符路径自动退回绝对路径。Windows 上先复用已有 ffmpeg，缺少时再按权限准备，默认转写与对齐统一用 WhisperX 独立环境；whisper.cpp 仅作为已有工具的备选；没有转写环境先协助安装并短音频验证，受限后由老师选择延长或替代路径，不静默降级。
+读取 [Windows 与手机适配](references/platforms.md)。脚本在 Windows / macOS / Linux 上同一套代码：可执行文件按 `whisper-cli(.exe)`、`whisper(.exe)`、`main(.exe)` 依次查找，控制台强制 UTF-8 输出（避免中文报错在 cp936/cp1252 上崩掉），跨盘符路径自动退回绝对路径。Windows 上先复用已有 ffmpeg，缺少时再按权限准备，已有 WhisperX 环境可直接使用；已有 whisper.cpp 与模型时也可从原音提取词级时间；没有转写环境先协助安装并短音频验证，受限后由老师选择延长或替代路径，不静默降级。
 
 成品在手机上的两个真实坑要主动避免：一是文件夹模式下只发送 HTML 导致媒体缺失；默认内嵌模式已把听力写入 HTML，但原卷页图仍需随包传递；二是用微信内置浏览器打开本地 HTML，容易白屏或显示成源码。模板已加兼容层（补齐 `Array.at`、`matchAll`、`flatMap`、`Object.fromEntries`、`dialog.showModal`，隐藏未打开的弹窗，脚本没跑起来时显示中文提示而不是空白页），交付说明里要写清：整个文件夹一起拷贝、用系统浏览器打开、微信里选「用其他应用打开」、投屏上课建议用电脑。
 
@@ -189,7 +189,7 @@ python3 scripts/answer_audit.py WORK/exam.json --ledger WORK/source-ledger.json 
 
 > 只在**本次有听力**时读这一节；原卷没有听力就跳过（也不要生成听力板块或提示老师补听力）。
 
-默认优先采用 [WhisperX 原文对齐流程](references/whisperx-workflow.md)，已有可信同源时间轴直接复用。以下 whisper.cpp 命令保留为已有环境的候选转写路径，不要求同时安装两套。
+正式任务采用[普通原音生成流程](references/whisperx-workflow.md)，已安装的 whisper.cpp 加本地模型也可直接用于此入口；已有可信同源时间轴直接复用。以下低层命令用于排障或复用历史产物。
 
 先看 [无 Whisper 的听力路径](references/listening-alternatives.md)。有同源字幕可直接导入并裁剪，无需 Whisper；缺工具则先协助安装并试转短录音，只有纸面原文仍需回听或对齐。独立精听是正式生成范围，降级整卷原音不算完成独立精听。
 

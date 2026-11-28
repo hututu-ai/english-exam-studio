@@ -169,6 +169,19 @@ class ListeningBoundaries(unittest.TestCase):
         self.rows.extend([{'start':6,'end':8,'text':'Other group.'},{'start':7,'end':9,'text':'More.'}])
         self.assertIn('opening_quote',check_window(self.section['paragraphs'],self.rows,0.5,2.5))
 
+    def test_dotted_abbreviations_match_without_changing_numbers_or_original_quotes(self):
+        paper='A Ph.D. student studied in the U.S. for 2.1 years.'
+        self.section['paragraphs'][0]['text']=paper
+        self.rows[0]['text']='A PhD student studied in the US for 2.1 years.'
+        self.refresh_transcript()
+        checked=self.result()
+        self.assertEqual(checked['status'],'machine_checked',checked)
+        self.assertEqual(checked['opening_quote'],'A Ph.D. student studied in the')
+        self.assertIn('U.S.',checked['closing_quote'])
+        for wrong in [self.rows[0]['text'].replace('US','UK'), self.rows[0]['text'].replace('2.1','21')]:
+            self.rows[0]['text']=wrong;self.refresh_transcript()
+            self.assertIn('本段时间转写与原文未逐词对齐',self.result()['reason'])
+
     def test_partial_rows_missing_negation_and_forced_text_cannot_prove_edges(self):
         for start,end,reason in [(1,2.5,'切点截断了转写行或没有有效转写'),
                                  (.5,1.5,'切点截断了转写行或没有有效转写'),

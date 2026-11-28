@@ -1,6 +1,6 @@
 # 生成主流程：第一步到第十三步（助手按这个顺序做）
 
-1.0.119 起，先读 [新建、重建与内容复核](reliable-generation.md)。下列生成步骤必须携带本次绑定计划与复核记录；听力统一按 [WhisperX 链路](whisperx-workflow.md) 执行。
+1.0.119 起，先读 [新建、重建与内容复核](reliable-generation.md)。下列生成步骤必须携带本次绑定计划与复核记录；听力统一按 [普通原音生成流程](whisperx-workflow.md) 执行。
 
 这一页是**路由**，不是第二份说明书：每一步只写"谁做 → 命令 → 判定标准 → 需要时再打开哪一份文档"。
 细节一律留在被指向的文档里，避免两处说法漂移；这里出现的脚本与参数由 `check_docs.py` 每次发布前核对，
@@ -87,7 +87,7 @@
 - 判定：每节的栏目由"这节实际有的材料 + 老师选的功能"决定；原卷没有的题型不生成，原卷有的不删。
 - 详见 [范围与提速](generation-planning.md) 与 [内容真实性](#三条贯穿全程的纪律)。
 
-本次有听力时，此时执行 [统一 WhisperX 链路](whisperx-workflow.md)：短音频试跑或复用、查找题组、对齐、逐题引句和上下文、裁剪时重新核验同源数据。生成者处理所有未匹配的题号。音频清单通过后构建时传 `--audio-bundle WORK/audio-out`。
+本次有听力时，此时执行 [普通原音生成流程](whisperx-workflow.md)：从录音转写或复用同源时间轴、查找题组、对齐本题引句和上下文、裁剪时重新核验同源数据。生成者处理所有未匹配的题号。音频清单通过后构建时传 `--audio-bundle WORK/audio-out`。
 
 在本步写作后、构建前执行 `python3 scripts/teaching_review.py draft WORK/exam.json --plan WORK/generation-plan.json --out WORK/teaching-review.json`，另起一遍实际语义核对；清单不自动标通过。
 

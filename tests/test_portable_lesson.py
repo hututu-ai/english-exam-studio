@@ -37,6 +37,43 @@ class AudioConversion(unittest.TestCase):
             self.assertEqual((out/clip).read_bytes(),(base/'q1.wav').read_bytes())
             self.assertEqual((out/audio).read_bytes(),(base/'full.wav').read_bytes())
 
+    @unittest.skipUnless(build.find_tool('ffmpeg') and build.find_tool('ffprobe'), '需要 FFmpeg 和 ffprobe')
+    def test_transcoded_full_recording_retains_the_original_for_clip_verification(self):
+        from audio import run
+        from audio_wiring import sha256
+        from listening_boundaries import inspect
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp)
+            document = fixture.paper_document(base)
+            source = base / '整卷 原音.flac'
+            run([build.find_tool('ffmpeg'), '-v', 'error', '-i', base/'full.wav', source])
+            clip = base/'group.mp3'
+            run([build.find_tool('ffmpeg'), '-v', 'error', '-threads', 2, '-ss', 1, '-i', source,
+                 '-t', 6, '-map', '0:a:0', '-c:a', 'libmp3lame', '-q:a', 2, clip])
+            section = document['sections'][0]
+            text = ' '.join(p['text'] for p in section['paragraphs'])
+            transcript = base/'timed.json'
+            transcript.write_text(json.dumps({'source_audio_sha256':sha256(source),
+                                              'segments':[{'start':1.1,'end':6.9,'text':text}]}), encoding='utf-8')
+            section.update(audio=clip.name, audio_scope='text', audio_alignment={
+                'mode':'machine_checked','boundary':'machine_checked','full_start':1,'full_end':7,
+                'transcript_file':transcript.name,'transcript_sha256':sha256(transcript)})
+            document['full_audio'] = source.name
+            path, ledger = fixture.write_paper(base, document)
+            out = base/'lesson'
+            with contextlib.redirect_stdout(io.StringIO()):
+                build._render(path, out, ledger)
+            delivered = json.loads((out/'exam.json').read_text(encoding='utf-8'))
+            original = out/delivered['full_audio_source']
+            playable = out/delivered['full_audio']
+            self.assertEqual(original.read_bytes(), source.read_bytes())
+            self.assertEqual(playable.suffix, '.mp3')
+            self.assertEqual(inspect(delivered,out)['sections'][0]['status'], 'machine_checked')
+            playable.write_bytes(clip.read_bytes())
+            self.assertIn('整卷播放录音与转码前的原音不符',inspect(delivered,out)['sections'][0]['reason'])
+            original.unlink()
+            self.assertIn('转码前的整卷原音',inspect(delivered,out)['sections'][0]['reason'])
+
     def test_unsupported_audio_fails_clearly_when_tool_missing(self):
         with tempfile.TemporaryDirectory() as t:
             b=Path(t);d=fixture.paper_document(b);(b/'full.ogg').write_bytes((b/'full.wav').read_bytes());d['full_audio']='full.ogg';d['sections'][0]['audio']='full.ogg';src,ledger=fixture.write_paper(b,d)

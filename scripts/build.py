@@ -6,8 +6,8 @@ file names in sync by hand: --audio-bundle DIR, or auto-detected audio-work / au
 """
 import argparse,base64,copy,json,re,shutil,subprocess,time,mimetypes,wave,tempfile,hashlib
 from pathlib import Path
-from audio_wiring import bundle_dir, wire_audio
-from listening_boundaries import inspect as inspect_boundaries, machine_claim
+from audio_wiring import audio_material_hashes, bundle_dir, wire_audio
+from listening_boundaries import encode_playback_mp3, inspect as inspect_boundaries, machine_claim
 from verify_output import verify_output, verify_template
 from quality_gate import audit_exam
 from answer_audit import audit as answer_audit
@@ -355,7 +355,8 @@ def build(src,out,source_ledger=None,audio_bundle=None,answer_key=None,profile=N
     if judgment['errors']:raise ValueError('内容复核未完成：\n'+'\n'.join(judgment['errors']))
     from listening_delivery import check as check_listening_delivery
     wired=copy.deepcopy(document)
-    wire_audio(wired,src.parent,bundle_dir(src.parent,audio_bundle))
+    directory=bundle_dir(src.parent,audio_bundle,source_hashes=audio_material_hashes(plan_data))
+    wire_audio(wired,src.parent,directory)
     listening_contract=check_listening_delivery(wired,plan_data,src.parent)
     result=_render(src,out,source_ledger=ledger,audio_bundle=audio_bundle,answer_key=answer_key,plan=plan,audio_mode=audio_mode,dictionary_scope=dictionary_scope)
     out=Path(out)
@@ -376,7 +377,7 @@ def _render(src,out,source_ledger=None,audio_bundle=None,answer_key=None,profile
         now=time.perf_counter();timing[name]=round(now-_last[0],3);_last[0]=now
     for section in d.get('sections',[]):
         if section.get('kind')=='writing':section['teacher_model_word_count']=len(re.findall(r"[A-Za-z]+(?:['’-][A-Za-z]+)*",section.get('teacher_model','')))
-    directory=bundle_dir(src.parent,audio_bundle) if any(section_kinds.is_listening(s) for s in d['sections']) else None
+    directory=bundle_dir(src.parent,audio_bundle,source_hashes=audio_material_hashes(plan_data)) if any(section_kinds.is_listening(s) for s in d['sections']) else None
     audio_report=wire_audio(d,src.parent,directory);stage('prepare_audio')
     # **一次报全**：结构、功能覆盖、证据链、答案审计四关的问题合成一份清单。
     # 逐关抛错的话，一份新卷子最多要跑四轮（改结构→改栏目→改台账→改答案），每轮都是老师等待与助手额度。
@@ -472,10 +473,7 @@ def _render(src,out,source_ledger=None,audio_bundle=None,answer_key=None,profile
                 ffmpeg=find_tool('ffmpeg')
                 if not ffmpeg:raise ValueError('该录音需要转换为兼容手机的 MP3；请先准备 FFmpeg 再构建')
                 converted=Path(portable_cache.name)/(hashlib.sha256(str(source).encode()).hexdigest()+'.mp3')
-                try:
-                    result=subprocess.run([ffmpeg,'-nostdin','-y','-i',str(source),'-vn','-codec:a','libmp3lame','-b:a','128k',str(converted)],capture_output=True,timeout=180)
-                except subprocess.TimeoutExpired:raise ValueError('兼容音频转换超过 180 秒，已停止')
-                if result.returncode:raise ValueError('兼容音频转换失败：'+result.stderr.decode(errors='replace')[-2000:])
+                encode_playback_mp3(source,converted,ffmpeg)
                 normalized_audio[source]=converted
             source=normalized_audio[source]
         obj[key]=register(source,folder,stem)
@@ -510,7 +508,14 @@ def _render(src,out,source_ledger=None,audio_bundle=None,answer_key=None,profile
             return 0
         result=subprocess.run([exe,'-v','error','-show_entries','format=duration','-of','default=nw=1:nk=1',key],capture_output=True,text=True,encoding='utf-8',errors='replace',timeout=30,check=True)
         probe_cache[key]=float(result.stdout);return probe_cache[key]
+    full_source = source_path(d['full_audio']) if d.get('full_audio') else None
     media(d,'full_audio','audio','full')
+    # Preserve the actual ASR input for verification without embedding a second recording in HTML.
+    if d.get('full_audio_source'):
+        media(d,'full_audio_source','verification','full-original')
+    elif full_source in normalized_audio and any(
+            (s.get('audio_alignment') or {}).get('transcript_file') for s in d['sections']):
+        d['full_audio_source'] = register(full_source,'verification','full-original')
     for s in d['sections']:
         media(s,'audio','audio',s['id'])
         if s.get('audio'):

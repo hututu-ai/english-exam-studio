@@ -89,9 +89,9 @@ python3 scripts/host_probe.py --json
    python3 scripts/doctor.py --json
    ```
    - 输出里的 `installation.status` 不是 `complete` 时，doctor 会先停下并只报告安装问题：先补齐安装，别继续读能力字段。
-   - `capability=full_auto`：ffmpeg/ffprobe 与可用转写模型都在，可走完整自动分段。
-   - `capability=silence_only`：只有 ffmpeg，没有可用转写；可走静音分段，但边界要标"待核对"。
-   - `capability=no_ffmpeg`：连 ffmpeg 都没有；接入整卷原音并标注"未分段"，或按依赖恢复文档在授权范围内准备。
+   - `whisper_cpp_ready`：已安装 whisper.cpp 与兼容本地模型，可从原音转写。
+   - `whisperx_package_ready`：先验证真实短音频与模型；`whisperx_needs_setup`：先核对现有同源转写，或准备缺少的后端。
+   - `no_ffmpeg`：检查媒体解码、ffprobe 和 MP3 编码器。受影响的切片继续标为待处理，保留可复用的其他结果。
    - 同时看 `pdf_tools`：没有 PDF/OCR 工具时，扫描卷要靠宿主的视觉识别能力，DOCX 仍可用 `scripts/extract.py`。
 3. **本宿主自身的四项确认**（逐条实测，不要凭猜测）
    - 能列出技能包目录并读到 `assets/lesson.html` 与 `scripts/build.py` 吗？→ 否则视为"只能读文字"。
