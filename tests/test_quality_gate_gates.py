@@ -183,6 +183,17 @@ class QualityGateCriteria(GateFixture):
                                        questions=questions)
         report=self.audit(self.exam(sections=[section]),ledger_path=self.ledger(sections=[section]))
         self.assertIn('question_audio_cloned',self.codes(report))
+    def test_reused_audio_is_hashed_once_and_rechecked_on_the_next_audit(self):
+        questions=[{'id':str(i),'stem':'q','options':{'A':'a'},'answer':'A','audio':'q1.mp3'} for i in (1,2)]
+        section=self.listening_section(extra={'audio_alignment':{'mode':'unsegmented'}},questions=questions)
+        clip=self.base/'q1.mp3';clip.write_bytes(b'fake audio bytes')
+        exam=self.exam(sections=[section]);ledger=self.ledger(sections=[section])
+        with patch.object(quality_gate,'digest',wraps=quality_gate.digest) as read:
+            self.assertIn('question_audio_cloned',self.codes(self.audit(exam,ledger_path=ledger)))
+            self.assertEqual(sum(call.args[0]==clip for call in read.call_args_list),1)
+            clip.write_bytes(b'new! audio bytes')  # Same length, updated bytes.
+            self.assertNotIn('question_audio_cloned',self.codes(self.audit(exam,ledger_path=ledger)))
+            self.assertEqual(sum(call.args[0]==clip for call in read.call_args_list),2)
     def test_unsegmented_alignment_warns(self):
         section=self.listening_section(extra={'audio_alignment':{'mode':'unsegmented','boundary':'not_split'}})
         self.assert_warns(self.audit(self.exam(sections=[section]),ledger_path=self.ledger(sections=[section])),

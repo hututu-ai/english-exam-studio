@@ -10,6 +10,7 @@ from pathlib import Path
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/'scripts'))
 import extract_package
+import package_skill
 
 def run(*args):
     return subprocess.run([sys.executable,str(ROOT/'scripts/extract_package.py'),*map(str,args)],
@@ -19,6 +20,16 @@ def sha256(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 class UpdateFlowTests(unittest.TestCase):
+    def test_checksum_preserves_archive_names_with_spaces_when_another_entry_is_added(self):
+        with tempfile.TemporaryDirectory() as temp:
+            first=Path(temp)/'英语 讲评课件.zip'
+            second=Path(temp)/'另一份 讲评课件.zip'
+            for archive in (first,second):
+                archive.write_bytes(archive.name.encode('utf-8'))
+                sums=package_skill.write_sums(archive,sha256(archive))
+            for archive in (first,second):
+                self.assertEqual(extract_package.verify_archive(archive,sums)['status'],'passed')
+
     @classmethod
     def setUpClass(cls):
         cls.temp=tempfile.TemporaryDirectory();cls.base=Path(cls.temp.name)

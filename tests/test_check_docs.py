@@ -377,6 +377,12 @@ class CrossDocumentChecks(unittest.TestCase):
     def test_packaging_skips_root_release_report_residue(self):
         """打包层同样不能把它发出去：即使文档检查还没跑，ZIP 里也不该有旧报告。"""
         import package_skill
-        self.assertEqual(package_skill.ROOT_REPORT_RESIDUE,check_docs.ROOT_REPORT_RESIDUE,
-                         '打包排除清单与文档检查必须同源，避免一处改了另一处漏改')
-        self.assertIn('release-check.md',package_skill.ROOT_REPORT_RESIDUE)
+        with tempfile.TemporaryDirectory() as temp:
+            root=Path(temp).resolve()
+            for name in (*check_docs.ROOT_REPORT_RESIDUE, 'input/试卷.pdf', 'outputs/index.html',
+                         'node_modules/example/index.js', '校内参考答案.docx', 'README.md', 'assets/lesson.html'):
+                path=root/name
+                path.parent.mkdir(parents=True,exist_ok=True)
+                path.touch()
+            self.assertEqual({path.relative_to(root).as_posix() for path in package_skill.shipped_files(root)},
+                             {'README.md','assets/lesson.html'})

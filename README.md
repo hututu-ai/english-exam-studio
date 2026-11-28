@@ -22,6 +22,12 @@ https://github.com/hututu-ai/english-exam-studio
 
 [开始安装](#怎么安装或更新) · [开始生成](#怎么生成自己的课件) · [下载完整安装包](https://github.com/hututu-ai/english-exam-studio/releases/latest/download/english-exam-studio.zip) · [反馈问题](https://github.com/hututu-ai/english-exam-studio/issues)
 
+## 1.0.129：课件速度与课堂显示修复
+
+- 多个题型引用同一张原卷图片或同一段录音时，课件只保存一份。生成后转发的 HTML 和完整课件 ZIP 都能复用这些素材。
+- 切换题号和修改讲解时减少重复刷新。单文件课件会检查引用的原卷图、选项图和听力音频是否齐全。
+- 用新版重新生成课件即可使用本次修复。
+
 ## 1.0.128：老师可以修改线索定位句
 
 - 打开该题的「答案与解析」，点「更多 → 修改答案与定位句」，可以从原文选句、替换定位依据，也可以调整「显示线索」使用的原文。改完后刷新，或导出单文件课件带到另一台设备，仍能定位到修改后的句子。

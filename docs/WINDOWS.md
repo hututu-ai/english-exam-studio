@@ -155,7 +155,7 @@ py -3 scripts\doctor.py --minutes 20
 示例是纯原创阅读材料，只需要 Python，不需要 FFmpeg、模型或联网：
 
 ```bat
-py -3 scripts\build.py examples/demo-exam.json output\demo --source-ledger examples/source-ledger.json
+py -3 scripts\build.py --demo examples/demo-exam.json output\demo --source-ledger examples/source-ledger.json
 ```
 
 检查产物：
@@ -307,7 +307,7 @@ where.exe ffmpeg
 where.exe ffprobe
 py -3 scripts\check_install.py
 py -3 scripts\doctor.py --minutes 20
-py -3 scripts\build.py examples/demo-exam.json output\demo --source-ledger examples/source-ledger.json
+py -3 scripts\build.py --demo examples/demo-exam.json output\demo --source-ledger examples/source-ledger.json
 py -3 scripts\verify_output.py output\demo
 ```
 

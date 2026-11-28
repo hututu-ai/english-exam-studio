@@ -407,7 +407,22 @@ async function main(){
    assert.equal((await gap.innerText()).trim(),word,'clicking a blank must reveal the real source word');
  }
  ok('listening-dictation-hides-and-reveals-real-words');
- for(const width of [1024,390]){await p.setViewportSize({width,height:900});assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+2));await go(p,exam.sections[0]);await quick(p)}ok('narrow-screen-navigation-and-dialogs');await ctx.close();
+ for(const width of [1024,390]){
+  await p.setViewportSize({width,height:900});
+  await go(p,exam.sections[0]);
+  const size=p.locator('#fontSizeSelect');
+  const originalSize=await size.inputValue();
+  await openToolbar(p,'displaySettings');
+  await size.selectOption(originalSize==='56'?'48':'56');
+  assert.ok(await p.locator('#displaySettings .compact-panel').isHidden(),`选定字号后，${width}px 宽屏幕的设置面板应自动收起`);
+  const next=exam.sections.find(section=>groupKey(section)!==groupKey(exam.sections[0]))||exam.sections[0];
+  await go(p,next);
+  assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+2),`切换题型后，${width}px 宽屏幕不应横向溢出`);
+  await quick(p);
+  await openToolbar(p,'displaySettings');
+  await size.selectOption(originalSize);
+ }
+ ok('narrow-screen-navigation-and-dialogs');await ctx.close();
  if(listening&&Object.keys(exam._embedded_audio||{}).length){const x=await newPage('isolated');await play(x.p,listening);await x.ctx.close();ok('embedded-audio-with-external-audio-blocked')}
  if(stress){report.phase='stress';for(const mode of ['no-speech','bad-storage','no-storage','no-dialog','no-canvas','bad-scores']){report.phase='recovery-'+mode;const x=await newPage(mode);await go(x.p,exam.sections.at(-1));await quick(x.p);if(exam.features?.classroom_tools!==false){await openToolbar(x.p,'lessonMore');await x.p.locator('#classroom').click();assert.ok(await x.p.locator('#classDialog').isVisible());await x.p.locator('#minutes').fill('2');assert.ok(await x.p.locator('#classDialog').isVisible());await x.p.locator('[data-close="classDialog"]').click()}if(mode==='no-speech'){await openToolbar(x.p,'displaySettings');await x.p.locator('#fullScreen').click();}await x.ctx.close();ok('recovery-'+mode)}const x=await newPage('no-js');assert.ok(await x.p.locator('#bootNotice').isVisible());assert.match(await x.p.locator('#bootNotice').innerText(),/下载完整课件 ZIP/);await x.ctx.close();ok('script-disabled-static-opening-guide')}
  reconcile(exam);console.log('SUMMARY passed='+report.checks.length+' skipped='+report.skipped.length);assert.deepEqual(report.errors,[],'Browser runtime errors');report.status='passed';

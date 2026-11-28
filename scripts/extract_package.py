@@ -30,8 +30,10 @@ def sha256_file(path):
 def parse_sums(path):
     table={}
     for line in Path(path).read_text(encoding='utf-8',errors='replace').splitlines():
-        parts=line.replace('*',' ').split()
-        if len(parts)>=2 and len(parts[0])==64:table[parts[-1].lstrip('./')]=parts[0].lower()
+        parts=line.split(maxsplit=1)
+        if len(parts)==2 and len(parts[0])==64:
+            name=parts[1].removeprefix('*').removeprefix('./')
+            table[name]=parts[0].lower()
     return table
 
 def verify_archive(archive,sums_path):

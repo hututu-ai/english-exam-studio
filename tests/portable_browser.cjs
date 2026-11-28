@@ -73,6 +73,17 @@ await openToolbar(p,'displaySettings');await p.locator('#fontSizeSelect').select
 await p.reload();assert.equal(await p.locator('#fontSizeSelect').inputValue(),'56');
 const listeningSizes=await p.evaluate(()=>['.listening-view .stem','.listening-view .option','.listen-transcript .ptext'].map(selector=>parseFloat(getComputedStyle(document.querySelector(selector)).fontSize)));
 assert(listeningSizes.every(size=>size>=50),JSON.stringify(listeningSizes));
+await p.evaluate(()=>lookup('corner',false));
+const definition=p.locator('#dictResult .dict-meaning p').first();
+const definitionSize=await definition.evaluate(el=>parseFloat(getComputedStyle(el).fontSize));
+assert.equal(definitionSize,56);
+await p.locator('#dictEnlarge').click();
+assert(await definition.evaluate(el=>parseFloat(getComputedStyle(el).fontSize))>definitionSize);
+await p.locator('#dictDialog [data-close]').click();
+await p.locator('#quickAnswers').click();
+assert.equal(await p.locator('.answer-tile .answer-value').first().evaluate(el=>getComputedStyle(el).fontSize),'56px');
+await p.locator('#quickAnswersDialog [data-close]').click();
+
 await openToolbar(p,'displaySettings');await p.locator('#fontFamilySelect').selectOption('times');assert.equal(await p.locator('body').getAttribute('data-lesson-font'),'times');await p.locator('#audio-L1').evaluate(audio=>{audio.muted=true});await p.locator('[data-action=playListening][data-sid=L1]').click();await p.waitForFunction(()=>document.querySelector('#audio-L1').currentTime>0,undefined,{timeout:8000});await p.locator('.listen-play').first().click();
 const dl=p.waitForEvent('download');await openToolbar(p,'lessonMore');await p.locator('#exportPortableLesson').click();const d=await dl;const dest=path.resolve(process.argv[2]||'output','..','standalone.html');await d.saveAs(dest);
 const isolated=await b.newContext({viewport:{width:390,height:844},isMobile:true,hasTouch:true});const phone=await isolated.newPage();phone.on('pageerror',e=>errs.push(e.message));await phone.goto('file://'+dest);assert.equal(await phone.evaluate(()=>sections.get('L1').blanks.length),2);assert.equal(await phone.locator('#fontFamilySelect').inputValue(),'times');assert.equal(await phone.locator('#fontSizeSelect').inputValue(),'56');await phone.locator('#audio-L1').evaluate(audio=>{audio.muted=true});await phone.locator('[data-action=playListening][data-sid=L1]').tap();await phone.waitForFunction(()=>document.querySelector('#audio-L1').currentTime>0,undefined,{timeout:8000});assert(await phone.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));await openToolbar(phone,'displaySettings');await phone.locator('#boardMode').tap();assert(await phone.locator('body').evaluate(e=>e.classList.contains('touch-board')));
