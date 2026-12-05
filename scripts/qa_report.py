@@ -118,7 +118,21 @@ def collect(output):
     if not items[SECTIONS[4]]:items[SECTIONS[4]].append('待核项：无')
     return items,report,browser
 
-def render(items,report):
+AUTO_PASSED_PREFIXES=(
+    '引文锚定：词句语境义、篇章结构、句子精讲均为本篇真实子串（由 scripts/grounding.py 校验）',
+    '教学内容非套话、非占位：不同题目不得重复同一段分析（由构建校验）',
+    '逐字重复项：无',
+    '待核项：无',
+)
+
+def _auto_conclusion(head):
+    if head.startswith(AUTO_PASSED_PREFIXES):
+        return '机检已自动通过（详见 build-report.json）。'
+    if head.startswith('已执行的浏览器操作 ') and not head.startswith('已执行的浏览器操作 0 项'):
+        return '浏览器自动化检查已实际执行并通过（详见 browser-check.json）。'
+    return ''
+
+def render(items,report,prefill_machine=False):
     lines=['# 交付前人工复核（qa-report）','',
            '本文件记录机器无法代替的判断。**构建与浏览器检查通过不等于内容正确。**',
            '每条把结论写在 `结论：` 之后；`python3 scripts/qa_report.py check OUTPUT` 会拒绝空结论与占位文字。','',
@@ -127,7 +141,11 @@ def render(items,report):
         lines.append(section);lines.append('')
         for item in items[section]:
             head,*detail=item.split('\n')
-            lines.append(f'- [ ] {head} —— {CONCLUSION}')
+            auto=_auto_conclusion(head) if prefill_machine else ''
+            if auto:
+                lines.append(f'- [x] {head} —— {CONCLUSION}{auto}')
+            else:
+                lines.append(f'- [ ] {head} —— {CONCLUSION}')
             lines.extend('  '+row for row in detail)   # 明细行不是 "- [ ]"，不进条目计数
         lines.append('')
     lines+=['## 结论边界','',
@@ -173,7 +191,9 @@ def main():
     for name,help_text in (('init','按已有报告生成待填清单'),('check','校验每条结论都已填写')):
         node=sub.add_parser(name,help=help_text);node.add_argument('output')
         node.add_argument('--file',help='qa-report.md 路径（默认在输出目录下）')
-        if name=='init':node.add_argument('--force',action='store_true',help='覆盖已存在的 qa-report.md')
+        if name=='init':
+            node.add_argument('--force',action='store_true',help='覆盖已存在的 qa-report.md')
+            node.add_argument('--prefill-machine',action='store_true',help='自动预填纯机检已通过项，仅保留需人工/语义复核项')
         node.add_argument('--json',action='store_true')
     args=parser.parse_args()
     output=Path(args.output)
@@ -183,7 +203,7 @@ def main():
             if target.exists() and not args.force:
                 print(json.dumps({'status':'exists','file':str(target),'message':'已存在 qa-report.md；确认要重写时加 --force（会丢失已填写的结论）'},ensure_ascii=False,indent=2));return 1
             items,report,_=collect(output)
-            target.write_text(render(items,report),encoding='utf-8')
+            target.write_text(render(items,report,prefill_machine=bool(getattr(args,'prefill_machine',False))),encoding='utf-8')
             result={'status':'ok','file':str(target),'items':sum(len(value) for value in items.values())}
         else:
             result=check(output,args.file)

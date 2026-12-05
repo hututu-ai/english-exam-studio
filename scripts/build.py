@@ -10,7 +10,7 @@ from audio_wiring import bundle_dir, wire_audio
 from verify_output import verify_output, verify_template
 from quality_gate import audit_exam
 from answer_audit import audit as answer_audit
-from platform_tools import explain_error, force_utf8, find_tool
+from platform_tools import explain_error, ffmpeg_duration, force_utf8, find_tool
 from scope import select
 from preferences import features, apply_plan
 import section_kinds
@@ -24,12 +24,99 @@ CONTENT_LABELS={'blanks':'精听挖空','writing_steps':'写作讲解步骤','te
     'vocabulary':'重点词汇','sentences':'句子精讲','structure':'篇章结构','writing_bank':'写作积累'}
 WRITING_LABELS={'task':'写作任务','outline':'提纲','language':'语言支架','model_analysis':'范文分析'}
 
+_QUOTE_TRANS=str.maketrans({'\u2018':"'",'\u2019':"'",'\u201c':'"','\u201d':'"','\u2013':'-','\u2014':'-','\u00a0':' '})
+
+def _norm_with_map(text):
+    """Normalize curly quotes/dashes/whitespace while mapping each normalized char back to source index."""
+    chars=[];idx=[];prev_space=False
+    for i,ch in enumerate(text):
+        c=ch.translate(_QUOTE_TRANS)
+        if c.isspace():
+            if not chars or prev_space:continue
+            chars.append(' ');idx.append(i);prev_space=True
+        else:
+            chars.append(c);idx.append(i);prev_space=False
+    if chars and chars[-1]==' ':chars.pop();idx.pop()
+    return ''.join(chars),idx
+
+def snap_quote_to_source(source,quote):
+    """If quote only differs by curly/straight quotes or whitespace, snap uniquely to source substring."""
+    if not isinstance(source,str) or not isinstance(quote,str) or not quote.strip():return quote
+    if quote in source:return quote
+    norm_src,idx=_norm_with_map(source)
+    norm_q,_=_norm_with_map(quote)
+    if not norm_q:return quote
+    pos=norm_src.find(norm_q)
+    if pos<0 or norm_src.find(norm_q,pos+1)>=0:return quote
+    start=idx[pos]
+    end_pos=pos+len(norm_q)-1
+    end=idx[end_pos]+1
+    return source[start:end]
+
+def _resolve_blank_span(text,phrase,occurrence=1):
+    """Locate a whole-word/phrase occurrence in paragraph text so LLMs never have to count char indices."""
+    if not isinstance(text,str) or not isinstance(phrase,str) or not phrase.strip():return None
+    target=phrase.strip()
+    pattern=re.compile(r'(?<![A-Za-z0-9])'+re.escape(target)+r'(?![A-Za-z0-9])',re.I)
+    matches=list(pattern.finditer(text))
+    if not matches:
+        snapped=snap_quote_to_source(text,target)
+        if snapped!=target and snapped in text:
+            matches=list(re.compile(r'(?<![A-Za-z0-9])'+re.escape(snapped)+r'(?![A-Za-z0-9])',re.I).finditer(text))
+    if not matches:return None
+    index=max(1,int(occurrence or 1))-1
+    if index>=len(matches):return None
+    m=matches[index]
+    return m.start(),m.end()
+
+def auto_normalize_section(s):
+    """Auto-fill mechanical fields (quick_words.occurrences, text-based blanks, curly-quote snapping) without weakening grounding."""
+    pars={p['id']:p.get('text','') for p in s.get('paragraphs',[]) if isinstance(p,dict) and p.get('id')}
+    if not pars:return
+    full_text=' '.join(pars.values())
+    for w in s.get('quick_words',[]) or []:
+        if isinstance(w,dict) and w.get('word') and w.get('occurrences') is None:
+            w['occurrences']=len(re.findall(r'\b'+re.escape(str(w['word']))+r'\b',full_text,re.I))
+    for b in s.get('blanks',[]) or []:
+        if not isinstance(b,dict):continue
+        if (b.get('start') is None or b.get('end') is None) and b.get('paragraph_id') in pars:
+            phrase=b.get('text') or b.get('phrase')
+            span=_resolve_blank_span(pars[b['paragraph_id']],phrase,b.get('occurrence',1))
+            if span:b['start'],b['end']=span
+    for key in ('vocabulary','sentences','writing_bank','logic_steps','culture_background'):
+        for item in s.get(key,[]) or []:
+            if isinstance(item,dict) and item.get('paragraph_id') in pars and item.get('quote'):
+                item['quote']=snap_quote_to_source(pars[item['paragraph_id']],item['quote'])
+    for item in s.get('transfer_tasks',[]) or []:
+        if isinstance(item,dict) and item.get('paragraph_id') in pars and item.get('source_quote'):
+            item['source_quote']=snap_quote_to_source(pars[item['paragraph_id']],item['source_quote'])
+    for item in s.get('structure',[]) or []:
+        if isinstance(item,dict) and isinstance(item.get('paragraph_ids'),list) and item.get('quote'):
+            for pid in item['paragraph_ids']:
+                if pid in pars:
+                    snapped=snap_quote_to_source(pars[pid],item['quote'])
+                    if snapped in pars[pid]:item['quote']=snapped;break
+    for q in s.get('questions',[]) or []:
+        if not isinstance(q,dict):continue
+        for ev in q.get('evidence',[]) or []:
+            if isinstance(ev,dict) and ev.get('paragraph_id') in pars and ev.get('quote'):
+                ev['quote']=snap_quote_to_source(pars[ev['paragraph_id']],ev['quote'])
+        for link in q.get('logic_links',[]) or []:
+            if not isinstance(link,dict):continue
+            for ep in link.get('endpoints',[]) or []:
+                if not isinstance(ep,dict) or not ep.get('quote'):continue
+                if 'paragraph_id' in ep and ep['paragraph_id'] in pars:
+                    ep['quote']=snap_quote_to_source(pars[ep['paragraph_id']],ep['quote'])
+                elif 'option' in ep and isinstance(q.get('options'),dict) and ep['option'] in q['options']:
+                    ep['quote']=snap_quote_to_source(q['options'][ep['option']],ep['quote'])
+
 def validate_section(s,ids,warnings,problems,qids):
     """One section, all checks.
 
     每一组检查单独兜住异常，一次构建就把本节所有问题列全。只报第一个错的话，每改一处都要
     重建一次整卷——那正是"生成特别久、特别费 token"的主要来源之一。
     """
+    auto_normalize_section(s)
     sid=s.get('id','?')
     def guard(scope,check):
         """跑一组检查；出问题时记下来并返回 False，让后面的检查继续（或按需跳过重复报告）。"""
@@ -349,6 +436,7 @@ def build(src,out,source_ledger=None,audio_bundle=None,answer_key=None,profile=N
     contract=check_task(plan_data,ledger)
     if selection!='all' or mode or profile and profile!=plan_data.get('profile','full'):raise ValueError('不要用额外参数覆盖教师已确认的范围、模式或档位，请更新计划')
     document=prune_features(apply_plan(json.loads(src.read_text(encoding='utf-8')),plan_data))
+    for _sec in document.get('sections',[]):auto_normalize_section(_sec)
     if not review:raise ValueError('缺少独立内容复核记录：先用 teaching_review.py draft 生成清单，实际复核后用 --review 传入')
     review_data=json.loads(Path(review).read_text(encoding='utf-8'));judgment=check_teaching(document,review_data,src.parent)
     if judgment['errors']:raise ValueError('内容复核未完成：\n'+'\n'.join(judgment['errors']))
@@ -450,17 +538,22 @@ def _render(src,out,source_ledger=None,audio_bundle=None,answer_key=None,profile
     def media(obj,key,folder,stem):
         if not obj.get(key):return
         source=source_path(obj[key])
-        if folder=='audio' and audio_mode=='embedded' and source.suffix.lower() not in {'.mp3','.wav','.m4a','.aac'}:
-            if source not in normalized_audio:
-                ffmpeg=find_tool('ffmpeg')
-                if not ffmpeg:raise ValueError('该录音需要转换为兼容手机的 MP3；请先准备 FFmpeg 再构建')
-                converted=Path(portable_cache.name)/(hashlib.sha256(str(source).encode()).hexdigest()+'.mp3')
-                try:
-                    result=subprocess.run([ffmpeg,'-nostdin','-y','-i',str(source),'-vn','-codec:a','libmp3lame','-b:a','128k',str(converted)],capture_output=True,timeout=180)
-                except subprocess.TimeoutExpired:raise ValueError('兼容音频转换超过 180 秒，已停止')
-                if result.returncode:raise ValueError('兼容音频转换失败：'+result.stderr.decode(errors='replace')[-2000:])
-                normalized_audio[source]=converted
-            source=normalized_audio[source]
+        if folder=='audio' and audio_mode=='embedded':
+            unsupported=source.suffix.lower() not in {'.mp3','.wav','.m4a','.aac'}
+            oversized_wav=source.suffix.lower()=='.wav' and source.stat().st_size>4*1024*1024
+            if unsupported or oversized_wav:
+                if source not in normalized_audio:
+                    ffmpeg=find_tool('ffmpeg')
+                    if not ffmpeg:
+                        if unsupported:raise ValueError('该录音需要转换为兼容手机的 MP3；请先准备 FFmpeg 再构建')
+                    else:
+                        converted=Path(portable_cache.name)/(hashlib.sha256(str(source).encode()).hexdigest()+'.mp3')
+                        try:
+                            result=subprocess.run([ffmpeg,'-nostdin','-y','-i',str(source),'-vn','-ac','1','-ar','24000','-codec:a','libmp3lame','-b:a','64k',str(converted)],capture_output=True,timeout=180)
+                        except subprocess.TimeoutExpired:raise ValueError('兼容音频转换超过 180 秒，已停止')
+                        if result.returncode:raise ValueError('兼容音频转换失败：'+result.stderr.decode(errors='replace')[-2000:])
+                        normalized_audio[source]=converted
+                if source in normalized_audio:source=normalized_audio[source]
         name=f'{folder}/{stem}{source.suffix.lower()}' 
         if folder=='audio':
             if source in audio_sources:obj[key]=audio_sources[source];return
@@ -503,7 +596,9 @@ def _render(src,out,source_ledger=None,audio_bundle=None,answer_key=None,profile
                 pass  # Other WAV codecs still require ffprobe.
         exe=find_tool('ffprobe')
         if not exe:
-            if required:raise ValueError('验证分段时长需要 ffprobe；未分段原音可不依赖 ffprobe')
+            dur=ffmpeg_duration(source)
+            if dur is not None:probe_cache[key]=dur;return dur
+            if required:raise ValueError('验证分段时长需要 ffprobe 或 ffmpeg；未分段原音可不依赖 ffprobe')
             return 0
         result=subprocess.run([exe,'-v','error','-show_entries','format=duration','-of','default=nw=1:nk=1',key],capture_output=True,text=True,encoding='utf-8',errors='replace',timeout=30,check=True)
         probe_cache[key]=float(result.stdout);return probe_cache[key]
@@ -539,12 +634,18 @@ def _render(src,out,source_ledger=None,audio_bundle=None,answer_key=None,profile
     for source,name in planned:
         target=out/name;target.parent.mkdir(parents=True,exist_ok=True)
         if source!=target:shutil.copy2(source,target)
-    embedded={}
+    embedded={};embedded_audio_bytes=0
     for source,name in planned:
         if name.startswith('audio/') and audio_mode=='embedded':
             mime=mimetypes.guess_type(name)[0] or 'audio/mpeg'
-            embedded[name]='data:'+mime+';base64,'+base64.b64encode(source.read_bytes()).decode('ascii')
-    d['audio_delivery']={'mode':audio_mode,'embedded_count':len(embedded),'external_audio_count':sum(n.startswith('audio/') for _,n in planned)}
+            raw_bytes=source.read_bytes();embedded_audio_bytes+=len(raw_bytes)
+            embedded[name]='data:'+mime+';base64,'+base64.b64encode(raw_bytes).decode('ascii')
+    if embedded_audio_bytes>25*1024*1024:
+        mb=round(embedded_audio_bytes/1048576,1)
+        note=f'内嵌音频原始总计约 {mb} MB（单文件 HTML 体积较大）；如转发或打开偏慢，建议改用 --audio-mode folder 配合完整压缩包交付'
+        report.setdefault('warnings',[]).append(note)
+        report['pending_items']=sorted(set(report.get('pending_items') or [])|{note})
+    d['audio_delivery']={'mode':audio_mode,'embedded_count':len(embedded),'embedded_audio_mb':round(embedded_audio_bytes/1048576,2),'external_audio_count':sum(n.startswith('audio/') for _,n in planned)}
     embedded_images={}
     if audio_mode=='embedded':
         for source,name in planned:

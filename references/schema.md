@@ -49,7 +49,7 @@ UTF-8 JSON。内容字段为纯文本，模板统一转义。所有资源使用�
       "strategy":"先定位时间信息，再核对选项。"
     }],
     "structure":[{"title":"信息引入","paragraph_ids":["A-p1"],"quote":"The museum opens at nine.","analysis":"开头交代开放时间。"}],
-    "quick_words":[{"word":"opens","meaning":"v. 开放、营业","paragraph_id":"A-p1","occurrences":1,"note":"本文指博物馆开门时间。"}],
+    "quick_words":[{"word":"opens","meaning":"v. 开放、营业","paragraph_id":"A-p1","note":"本文指博物馆开门时间。（occurrences 可省略，由 build.py 自动统计）"}],
     "vocabulary":[{
       "word":"opens","meaning":"v. 此处指开始营业","paragraph_id":"A-p1",
       "quote":"The museum opens at nine.","context":"这里强调每日营业时间。",
@@ -106,6 +106,8 @@ UTF-8 JSON。内容字段为纯文本，模板统一转义。所有资源使用�
 
 section.blanks为`[{"paragraph_id":"L1-p1","start":19,"end":23,"question_ids":["1"],"purpose":"本空对应的答案依据或同义转述训练"}]`，用于听力精听。Python Unicode字符下标，右端不含，不重叠、不跨轮次，答案取原文切片。数组顺序决定逐空揭示顺序。切换挖空后，未揭示词不出现在可划选文本中；本段还有隐藏空时暂停显示该段译文。挖空必须落在转写原文里真实、完整的词上：不得遮空白或纯标点，也不得把单词截断；构建会拒绝空切片、半词与越界，避免"遮住关键词"变成随意划范围。
 
+- `blanks`：精听挖空**推荐直接写 `text`（无需手算字符下标）**，例如 `{"paragraph_id":"L1-p1","text":"fifteen pounds","question_ids":["1"],"focus_type":"answer_evidence","purpose":"核对关键价格信息"}`（同段多次出现时可加 `"occurrence":2`），`build.py` 会自动计算精确的 `start`/`end` 字符下标；也继续支持直接写 `start`/`end`。引文的弯/直引号与多余空白也会由 `build.py` 自动对齐原段落真实子串。
+
 答案侧由 `answers.json` 承担：`scripts/answers.py extract 答案原件 --out answers.json` 生成 `{"answer_source","answer_source_sha256","answers":{"21":"A",...},"unparsed":[...]}`，构建与 quality_gate 会拿它逐题比对 official 答案；解析表缺题或与成品不一致即阻断。解析器同时支持**字母答案与语法填空的单词/短语答案**（`56. which`、`57、has been`、`59. to make`），变体写法 `which/that` 或 `which (that)` 取第一个变体作为主答案；以问号结尾的题干式文本不会被误读成答案。
 
 听力evidence可附start/end，paragraph可附audio_start/audio_end，均是**分段文件局部秒数**。只在实际音频对齐足够可靠时提供；有不一致时保留文本定位及整段播放。不能用均分时间、字数比例、延伸部分匹配来伪造同步。播放速度支持0.5/0.75/1/1.25/1.5，音频互斥。
@@ -140,7 +142,7 @@ legacy_dictionary为可选的用户自有词库、一词多义与考点笔记，
 
 - `paragraph.role` 可为 `heading` / `caption`，分别渲染文章内标题/说明文字，无独立段落编号与中译按钮；缺省为正文。
 - `section.source_groups` 为 `[{"title":"信息块", "paragraph_ids":["A-p2","A-p3"]}]`，按原卷顺序覆盖该节全部段落，分组不删除内容。
-- `section.quick_words` 为 `[{"word":"called on","lemma":"call on","meaning":"拜访","note":"过去分词形式；与call at区分。","paragraph_id":"L6-p4","occurrences":1}]`。word必须是指定原文的实际词形，次数按本节全文词形统计；重点词汇继续用vocabulary，句子用sentences。
+- `section.quick_words` 为 `[{"word":"called on","lemma":"call on","meaning":"拜访","note":"过去分词形式；与call at区分。","paragraph_id":"L6-p4"}]`。word必须是指定原文的实际词形，**`occurrences` 可省略（留空由 `build.py` 自动按本节全文统计，避免手数出错）**；重点词汇继续用vocabulary，句子用sentences。
 - `section.origin` 为 `{"exam_page":3,"page_image":"/path/page-03.png","publication_status":"未确认原始出版来源","links":[{"title":"出处或研究标题","url":"https://...","relation":"与试卷材料的关系和证据范围"}]}`。页码对应原PDF真实页序，page_image构建后复制至sources/。**一节跨多页时**用 `page_images`（按页序的路径数组，与 `page_image` 可并存）：两者都会被复制到 `sources/`、纳入交付指纹，并在课件“出处”弹窗**逐页显示**，多页时页码自 `exam_page` 起递增。链接为实际核查的https/http地址，不把相关研究标为确定改编出处。
 
 ## 精读迁移与写作支架

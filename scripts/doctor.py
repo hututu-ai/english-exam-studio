@@ -70,6 +70,7 @@ def main():
     report['ffprobe_version']=first_line([ffprobe,'-version'])[:80] if ffprobe else ''
     report['ffmpeg_runnable']=report['ffmpeg_version'].lower().startswith('ffmpeg version')
     report['ffprobe_runnable']=report['ffprobe_version'].lower().startswith('ffprobe version')
+    report['probe_runnable']=report['ffprobe_runnable'] or report['ffmpeg_runnable']
     report['whisper_runnable']=bool(first_line([whisper,'--help'])) if whisper else False
     encoders=full_output([ffmpeg,'-hide_banner','-encoders']) if ffmpeg else ''
     report['mp3_encoder']='libmp3lame' in encoders
@@ -83,7 +84,7 @@ def main():
         report['model_guess']=tag;report['asr_factor_vs_realtime']=factor
         if a.minutes:report['asr_estimate_seconds']=round(a.minutes*60*factor,0)
     levels=[]
-    if not report['ffmpeg_runnable'] or not report['ffprobe_runnable'] or not report['mp3_encoder']:levels.append('no_ffmpeg')
+    if not report['ffmpeg_runnable'] or not report['probe_runnable'] or not report['mp3_encoder']:levels.append('no_ffmpeg')
     elif report['whisper_runnable'] and report['recommended_model']:levels.append('full_auto')
     elif whisper:levels.append('asr_no_model')
     else:levels.append('no_asr')
@@ -111,18 +112,19 @@ def main():
     speech=choose(a.whisperx_python);report['speech_backend']=speech
     report['legacy_capability']=report['capability']
     if speech['status']=='package_ready' and report['legacy_capability']!='no_ffmpeg':
-        report['capability']='whisperx_package_ready'
-        notes=['WhisperX 环境已找到；不安装另一套后端。需检查权重并真实试跑短音频，才能确认本机可处理。']+[n for n in notes if n.startswith('未检出 PDF')]
+        engine=speech.get('backend','faster_whisper')
+        report['capability']=f'{engine}_package_ready' if engine=='faster_whisper' else 'whisperx_package_ready'
+        notes=[f'已找到语音转写环境（{engine}）；无需重复安装另一套后端。试跑 25 秒短音频即可开始分段。']+[n for n in notes if n.startswith('未检出 PDF')]
     else:
-        report['capability']='no_ffmpeg' if report['legacy_capability']=='no_ffmpeg' else 'whisperx_needs_setup'
+        report['capability']='no_ffmpeg' if report['legacy_capability']=='no_ffmpeg' else 'speech_needs_setup'
         notes=[n for n in notes if not any(t in n for t in ('whisper.cpp 未就绪','优先按 references/whisper-setup','可走完整自动分段','转写并发建议','规划估计'))]
-        notes.append('WhisperX 未就绪：已有同源时间字幕可复用；否则统一用 speech_runtime.py prepare 准备，不自动改装 whisper.cpp。')
+        notes.append('语音转写环境未就绪：已有同源时间字幕可直接复用；否则优先用 speech_runtime.py prepare（默认轻量 faster-whisper，免 PyTorch，国内加 --mirror cn）。')
     report['notes']=notes
     report['install_hints']=hints
-    report['dependency_budget_seconds']=120
+    report['dependency_budget_seconds']=180
     report['dependency_failure_policy']='stop_download_continue_available_sections; see references/dependency-recovery.md'
     python_cmd='py -3' if report['family']=='windows' else 'python3'
-    report['next_step']=python_cmd+' scripts/listening_pipeline.py run（提供本次音频与原文题目）' if speech['status']=='package_ready' else python_cmd+' scripts/speech_runtime.py prepare（先确认安装范围）'
+    report['next_step']=python_cmd+' scripts/listening_pipeline.py run（提供本次音频与原文题目）' if speech['status']=='package_ready' else python_cmd+' scripts/speech_runtime.py prepare --mirror cn（先确认安装范围）'
     text=json.dumps(report,ensure_ascii=False,indent=2)
     if a.json:print(text)
     else:

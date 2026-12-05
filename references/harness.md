@@ -9,27 +9,27 @@
 **谁决定什么**：标 🧑 的步骤必须等老师回答，**不许替他默认**；标 🤖 的步骤由助手做完并拿出证据。
 每一步的"判定标准"没达到，就不算这一步做完，也不要用后面的步骤盖过去。
 
-**读什么、能跳过什么**（省额度就省在这里）：`SKILL.md` 是完整契约、`schema.md` 是本卷字段说明，两份加起来约 73KB，**不需要从头读到尾**。按下面这张表读。
+**读什么、能跳过什么**（省额度就省在这里）：`SKILL.md` 已精简到约 13KB、`schema.md` 约 26KB，两份加起来约 40KB，模板细则已拆到 `references/template-behavior.md`，**不需要从头读到尾**。按下面这张表读。
 
 **本次实际要读多少**（本页数字由 `scripts/check_docs.py` 按文件实时核对，写漂了会发布失败）：
 
 | 情形 | 实际阅读量 | 说明 |
 | --- | --- | --- |
-| 只做听力（范围 A） | 约 26KB | 本页 10KB + [听力](listening.md) 7KB + `SKILL.md` 里两节听力 4KB + `schema.md` 顶部清单 6KB |
+| 只做听力（范围 A） | 约 26KB | 本页 11KB + [听力](listening.md) 7KB + `SKILL.md` 听力节 2KB + `schema.md` 顶部清单 6KB |
 | 写教学内容（整卷） | 约 30KB 起 | 上一行换成"命中的那几节 `schema.md`"；没勾的功能节不读 |
-| 全部文档（不应发生） | 约 222KB | `SKILL.md`+`schema.md` 73KB，`references/` 20 份共 149KB |
+| 全部文档（不应发生） | 约 185KB | `SKILL.md`+`schema.md` 40KB，`references/` 其余文档约 145KB |
 
 
 | 你要做的事 | 读这些 | 可以跳过 |
 | --- | --- | --- |
-| 走完整条流程 | 本页（约 10KB） | 其余先不读 |
+| 走完整条流程 | 本页（约 11KB） | 其余先不读 |
 | 写 `exam.json` | `schema.md` 顶部「先看这里：按本次选择决定要写哪些字段」+ **只读命中的那几节** | 没勾选功能对应的节（文化背景／写作迁移／篇章精读／听力／七选五／图片选项／逐句译文…） |
 | 选范围与功能 | `teacher-options.md`，以及 `generation-planning.md` 里的省时几条 | 其余 |
-| 收材料 | 只有图片才读 `image-inputs.md`；有音频才读 `listening.md`（没有转写再看 `listening-alternatives.md`），以及 `SKILL.md` 里两处标了「只在本次有听力时读这一节」的小节（`## 二、自动分段与精听`、`### 听力三档接入`） | 没有该材料就不读（原卷没有听力就别碰这几节） |
+| 收材料 | 超 20MB 读 `large-files.md`；只有图片才读 `image-inputs.md`；有音频才读 `listening.md`（没有转写再看 `listening-alternatives.md`），以及 `SKILL.md` 里两处标了「只在本次有听力时读这一节」的小节（`## 四、自动分段与精听`、`### 听力三档接入`） | 没有该材料就不读（原卷没有听力就别碰这几节） |
 | 答案溯源与交付闸门 | `source-verification.md`、`runtime-delivery.md` | 交付前再读，不必开工就读 |
 | 宿主受限／装不上 | `host-compatibility.md`，以及 `../docs/UPDATE.md` 的「网络受限」一节 | 本机正常时跳过 |
-| 改模板或人工浏览器验收 | `regression.md` | 只写教学内容时不必读 |
-| 想弄清界面/课堂行为（老师提问、改模板） | `SKILL.md` 里标了「模板行为说明」的那几节（约 15KB） | **写教学内容时全部可跳过** |
+| 改模板或人工浏览器验收 | `regression.md`、`template-behavior.md` | 只写教学内容时不必读 |
+| 想弄清界面/课堂行为（老师提问、改模板） | `template-behavior.md` 与 `SKILL.md` 里标了「模板行为说明」的那几节（约 4KB） | **写教学内容时全部可跳过** |
 
 **只做听力（范围 A）**时，写作迁移、篇章精读、七选五、图片选项这些节都可以跳过；有音频才需要读听力与音频两节。
 
@@ -83,13 +83,13 @@
 
 ### 第 8 步 🤖 写教学内容（省额度在这一步）
 
-- 命令：先 `python3 scripts/cost.py WORK/exam.json --plan WORK/generation-plan.json` 看清要写多少字；长引文写 `quote_ref`，写完 `python3 scripts/quotes.py fill WORK/exam.json` 回填。
+- 命令：先 `python3 scripts/cost.py WORK/exam.json --plan WORK/generation-plan.json` 看清要写多少字；`quick_words.occurrences` 留空由构建脚本自动统计，精听挖空可直接写 `text` 由脚本自动定位下标，长引文写 `quote_ref` 再用 `python3 scripts/quotes.py fill WORK/exam.json` 回填。
 - 判定：每节的栏目由"这节实际有的材料 + 老师选的功能"决定；原卷没有的题型不生成，原卷有的不删。
 - 详见 [范围与提速](generation-planning.md) 与 [内容真实性](#三条贯穿全程的纪律)。
 
-本次有听力时，此时执行 [统一 WhisperX 链路](whisperx-workflow.md)：短音频试跑或复用、查找题组、对齐、单题完整语境、试听与裁剪。音频清单通过后构建时传 `--audio-bundle WORK/audio-out`。
+本次有听力时，此时执行 [语音分段与对齐流程](whisperx-workflow.md)：短音频试跑或复用、查找题组、对齐、单题完整语境、试听与裁剪（个别难题可加 `--allow-partial`）。音频清单通过后构建时传 `--audio-bundle WORK/audio-out`。
 
-在本步写作后、构建前执行 `python3 scripts/teaching_review.py draft WORK/exam.json --plan WORK/generation-plan.json --out WORK/teaching-review.json`，另起一遍实际语义核对；清单不自动标通过。
+在本步写作后、构建前执行 `python3 scripts/teaching_review.py draft WORK/exam.json --plan WORK/generation-plan.json --scope focused --out WORK/teaching-review.json`（小改重跑加 `--merge WORK/teaching-review.json` 保留已审项），另起一遍实际语义核对；清单不自动标通过。
 
 ### 第 9 步 🤖 构建
 
@@ -111,7 +111,7 @@
 
 ### 第 12 步 🤖 人工复核清单
 
-- 命令：`python3 scripts/qa_report.py init OUTPUT` → 逐条在 `结论：` 后写判断 → `python3 scripts/qa_report.py check OUTPUT`
+- 命令：`python3 scripts/qa_report.py init OUTPUT --prefill-machine` → 逐条在剩余空 `结论：` 后写判断 → `python3 scripts/qa_report.py check OUTPUT`
 - 判定：`status=ok`。空结论、`待填`、`TODO` 一类占位文字、缺章节都会被拒；结论必须是**人写下的实际判断**，不由脚本代填。
 - 详见 [启动与交付验收](runtime-delivery.md)。
 

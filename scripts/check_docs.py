@@ -318,8 +318,11 @@ def reading_cost_problems(root):
             problems.append(f'references/harness.md: {label} 写的是约 {stated}KB，实际 {actual:.1f}KB（差超过 10%，助手会按错的读数决定读不读）')
     check(r'两份加起来约 (\d+)KB',kb('SKILL.md')+kb('references/schema.md'),'两份大文档合计')
     check(r'本页（约 (\d+)KB）',kb('references/harness.md'),'本页')
+    template_behavior=root/'references'/'template-behavior.md'
+    template_kb=(sum(len(part.encode()) for part in re.split(r'\n(?=#{2,3} )',skill) if '模板行为说明' in part)
+                 +(len(template_behavior.read_bytes()) if template_behavior.is_file() else 0))/1024
     check(r'含「模板行为说明」的小节合计约 (\d+)KB' if '模板行为说明」的小节合计约' in harness else r'标了「模板行为说明」的那几节（约 (\d+)KB）',
-          sum(len(part.encode()) for part in re.split(r'\n(?=#{2,3} )',skill) if '模板行为说明' in part)/1024,
+          template_kb,
           '模板行为说明各节')
     # 引号里点名的 SKILL.md 标记必须在 SKILL.md 里找得到（去掉 ** 这类行内标记后比对）
     for mark in re.findall(r'「([^」]{6,40})」',harness):

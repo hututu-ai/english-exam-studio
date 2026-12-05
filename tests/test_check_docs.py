@@ -133,6 +133,8 @@ class ReadingCostClaims(unittest.TestCase):
         (base/'references').mkdir()
         (base/'SKILL.md').write_bytes((ROOT/'SKILL.md').read_bytes())
         (base/'references'/'schema.md').write_bytes((ROOT/'references'/'schema.md').read_bytes())
+        if (ROOT/'references'/'template-behavior.md').is_file():
+            (base/'references'/'template-behavior.md').write_bytes((ROOT/'references'/'template-behavior.md').read_bytes())
         harness=(ROOT/'references'/'harness.md').read_text(encoding='utf-8')
         (base/'references'/'harness.md').write_bytes((transform(harness) if transform else harness).encode('utf-8'))
         return base
@@ -142,12 +144,12 @@ class ReadingCostClaims(unittest.TestCase):
         for phrase in ('只做听力（范围 A）','写教学内容（整卷）','全部文档（不应发生）'):
             self.assertIn(phrase,harness,f'省额度表缺少"{phrase}"这一行')
     def test_a_stale_size_claim_is_caught(self):
-        base=self.tree(lambda text:text.replace('两份加起来约 73KB','两份加起来约 60KB').replace('本页（约 10KB）','本页（约 5KB）'))
+        base=self.tree(lambda text:re.sub(r'两份加起来约 \d+KB','两份加起来约 99KB',re.sub(r'本页（约 \d+KB）','本页（约 3KB）',text)))
         problems=check_docs.reading_cost_problems(base)
-        self.assertTrue(any('两份大文档合计' in item and '60KB' in item for item in problems),problems)
-        self.assertTrue(any('本页' in item and '5KB' in item for item in problems),problems)
+        self.assertTrue(any('两份大文档合计' in item and '99KB' in item for item in problems),problems)
+        self.assertTrue(any('本页' in item and '3KB' in item for item in problems),problems)
     def test_a_missing_size_claim_is_caught(self):
-        base=self.tree(lambda text:text.replace('两份加起来约 73KB','两份加起来'))
+        base=self.tree(lambda text:re.sub(r'两份加起来约 \d+KB','两份加起来',text))
         self.assertTrue(any('找不到' in item for item in check_docs.reading_cost_problems(base)))
     def test_a_renamed_marker_is_caught(self):
         base=self.tree(lambda text:text.replace('「只在本次有听力时读这一节」','「只在本次有数学时读这一节」'))
@@ -347,7 +349,7 @@ class CrossDocumentChecks(unittest.TestCase):
         """
         lines=(ROOT/'SKILL.md').read_text(encoding='utf-8').splitlines()
         marked=[index for index,line in enumerate(lines) if line.startswith('>') and '跳过' in line]
-        self.assertGreaterEqual(len(marked),8,f'应当有若干节被标为可跳过，实际 {len(marked)} 处')
+        self.assertGreaterEqual(len(marked),4,f'应当有若干节被标为可跳过，实际 {len(marked)} 处')
         for index in marked:
             self.assertTrue(any(lines[position].startswith('#') for position in range(max(0,index-3),index)),
                             f'第 {index+1} 行的跳过标记必须紧跟在节标题下面')

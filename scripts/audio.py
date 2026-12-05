@@ -12,7 +12,7 @@ import wave
 import argparse,concurrent.futures,difflib,hashlib,json,math,os,re,shutil,subprocess,sys,tempfile
 from pathlib import Path
 from exam_document import read_json
-from platform_tools import IS_WINDOWS,explain_error,ffmpeg_bin,ffprobe_bin,force_utf8,install_hints,whisper_bin
+from platform_tools import IS_WINDOWS,explain_error,ffmpeg_bin,ffmpeg_duration,ffprobe_bin,find_tool,force_utf8,install_hints,whisper_bin
 
 AUDIO_COPY_SUFFIXES={'.mp3','.m4a','.aac','.ogg','.oga','.opus','.wav','.flac','.webm'}
 MAX_WORKERS=min(4,max(1,(os.cpu_count() or 2)//2))
@@ -48,14 +48,19 @@ def probe(path):
                     if len(f.readframes(1))!=f.getsampwidth()*f.getnchannels():raise ValueError('WAV 文件已截断')
                     return f.getnframes()/f.getframerate()
         except wave.Error:pass
-    metadata=json.loads(run([ffprobe_bin(),'-v','error','-select_streams','a:0',
-                             '-show_entries','stream=codec_type,duration:format=duration','-of','json',path],timeout=30))
-    streams=metadata.get('streams',[])
-    if not streams:raise ValueError(f'{Path(path).name} 没有可用音轨；请提供原始听力录音')
-    for value in (streams[0].get('duration'),metadata.get('format',{}).get('duration')):
-        if value in (None,'N/A'):continue
-        duration=float(value)
-        if math.isfinite(duration) and duration>0:return duration
+    if find_tool('ffprobe'):
+        metadata=json.loads(run([ffprobe_bin(),'-v','error','-select_streams','a:0',
+                                 '-show_entries','stream=codec_type,duration:format=duration','-of','json',path],timeout=30))
+        streams=metadata.get('streams',[])
+        if not streams:raise ValueError(f'{Path(path).name} 没有可用音轨；请提供原始听力录音')
+        for value in (streams[0].get('duration'),metadata.get('format',{}).get('duration')):
+            if value in (None,'N/A'):continue
+            duration=float(value)
+            if math.isfinite(duration) and duration>0:return duration
+    else:
+        duration=ffmpeg_duration(path)
+        if duration is not None and math.isfinite(duration) and duration>0:return duration
+        if not find_tool('ffmpeg'):raise ValueError('找不到 ffprobe 或 ffmpeg。'+install_hints()['ffmpeg'])
     raise ValueError(f'{Path(path).name} 无法读取有效音频时长；请重新导出为 MP3 或 WAV')
 
 def dump(path,data):
@@ -251,7 +256,7 @@ def cut(a):
         if not full_output.is_file() or not reusable_source or (keep_full and sha256(full_output)!=source_hash):
             progress('准备完整原音…')
             if keep_full:shutil.copy2(source,stage/full_name)
-            else:run([ffmpeg_bin(),'-nostdin','-v','error','-threads',threads,'-i',str(source),'-map','0:a:0','-c:a','libmp3lame','-q:a','2',str(stage/full_name)])
+            else:run([ffmpeg_bin(),'-nostdin','-v','error','-threads',threads,'-i',str(source),'-map','0:a:0','-ac','1','-ar','24000','-c:a','libmp3lame','-b:a','64k',str(stage/full_name)])
         final=[];todo=[];reused=[]
         for s in rows:
             expected=round(s['end']-s['start'],3);target=out/(s['id']+'.mp3')
@@ -264,7 +269,7 @@ def cut(a):
         def encode(item):
             s,expected=item;p=stage/(s['id']+'.mp3')
             try:
-                run([ffmpeg_bin(),'-nostdin','-v','error','-threads',threads,'-ss',s['start'],'-i',str(source),'-t',expected,'-map','0:a:0','-c:a','libmp3lame','-q:a','2',str(p)],timeout=120)
+                run([ffmpeg_bin(),'-nostdin','-v','error','-threads',threads,'-ss',s['start'],'-i',str(source),'-t',expected,'-map','0:a:0','-ac','1','-ar','24000','-c:a','libmp3lame','-b:a','64k',str(p)],timeout=120)
                 measured=probe(p)
             except (ValueError,OSError,subprocess.TimeoutExpired) as error:
                 raise ValueError(f'片段 {s["id"]} 裁剪失败（{s["start"]}–{s["end"]} 秒）：{error}') from error

@@ -8,12 +8,22 @@ def sha(path):
         for part in iter(lambda:f.read(1048576),b''):h.update(part)
     return h.hexdigest()
 
+def clean_user_path(raw):
+    """Strip quotes copied by Windows 'Copy as path' and unescape spaces dragged in on macOS."""
+    text=str(raw or '').strip()
+    if len(text)>=2 and text[0]==text[-1] and text[0] in ('"',"'"):
+        text=text[1:-1].strip()
+    if '\\ ' in text and not Path(text).exists():
+        candidate=text.replace('\\ ',' ')
+        if Path(candidate).exists():text=candidate
+    return text
+
 def material_records(specs):
     rows=[]
     for spec in specs:
         role,sep,name=spec.partition('=')
         if not sep or role not in ('paper','answers','audio'):raise ValueError('材料应写成 paper=路径、answers=路径或 audio=路径')
-        p=Path(name).expanduser().resolve()
+        p=Path(clean_user_path(name)).expanduser().resolve()
         if not p.is_file():raise ValueError('材料文件不存在：'+str(p))
         rows.append({'role':role,'path':str(p),'sha256':sha(p)})
     if not rows:raise ValueError('新建课件必须登记本次材料，不能沿用未知试卷')

@@ -14,6 +14,53 @@ def whisperx_version():
         raise ValueError('本机没有安装 WhisperX（找不到 whisperx 包元数据）：对齐要装 whisperx==3.8.6 与英语对齐权重；'
                          '如果你已经有同源带时间字幕或转写，改跑 scripts/import_timed_text.py，不必装它') from None
 
+def _valid_word_time(word,seg_duration):
+    start=word.get('start');end=word.get('end')
+    return (isinstance(start,(int,float)) and not isinstance(start,bool)
+            and isinstance(end,(int,float)) and not isinstance(end,bool)
+            and 0<=start<end<=seg_duration+.05)
+
+def _resolve_word_segments(raw_words,seg_start,seg_duration,seg_id,issues,warnings):
+    """Keep valid word times; linearly interpolate isolated missing/digit times instead of aborting the whole exam."""
+    if not raw_words:
+        issues.append({'id':seg_id,'reason':'no_aligned_words'})
+        return []
+    items=[dict(w) for w in raw_words]
+    valid=[_valid_word_time(w,seg_duration) for w in items]
+    if not any(valid):
+        for w in items:
+            issues.append({'id':seg_id,'word':w,'reason':'missing_or_invalid_time'})
+        return []
+    n=len(items);i=0
+    while i<n:
+        if valid[i]:
+            i+=1;continue
+        j=i
+        while j<n and not valid[j]:j+=1
+        left=items[i-1]['end'] if i>0 else 0.0
+        right=items[j]['start'] if j<n else seg_duration
+        count=j-i
+        if right<=left:
+            step=min(0.05,max(0.01,(seg_duration-left)/max(1,count)))
+            right=min(seg_duration,left+step*count)
+            if right<=left:
+                left=max(0.0,right-0.02*count)
+        span=max(0.01,right-left)
+        for offset,idx in enumerate(range(i,j)):
+            w=items[idx]
+            w['start']=round(left+span*offset/count,4)
+            w['end']=round(min(seg_duration,left+span*(offset+1)/count),4)
+            if w['end']<=w['start']:w['end']=round(w['start']+0.01,4)
+            w['interpolated']=True
+            warnings.append({'id':seg_id,'word':w.get('word',''),'reason':'interpolated_missing_time'})
+        i=j
+    words=[]
+    for w in items:
+        w['start']=round(w['start']+seg_start,4)
+        w['end']=round(w['end']+seg_start,4)
+        words.append(w)
+    return words
+
 def align(audio,plan,out,cache):
     cache=Path(cache).resolve();cache.mkdir(parents=True,exist_ok=True)
     os.environ['TORCH_HOME']=str(cache/'torch');os.environ['NLTK_DATA']=str(cache/'nltk')
@@ -46,23 +93,18 @@ def align(audio,plan,out,cache):
     model,metadata=whisperx.load_align_model(language_code='en',device='cpu',model_dir=str(cache/'align'))
     wav=cache/(fingerprint['audio']+'.wav')
     if not wav.exists():run([ffmpeg_bin(),'-v','error','-y','-i',audio,'-ar','16000','-ac','1','-c:a','pcm_s16le',wav],timeout=180)
-    rows=[];issues=[]
+    rows=[];issues=[];warnings=[]
     with wave.open(str(wav),'rb') as w:
         if w.getframerate()!=16000 or w.getsampwidth()!=2 or w.getnchannels()!=1:raise ValueError(f'缓存的 WAV 格式不对（需要 16kHz/16bit/单声道，实际 {w.getframerate()}Hz/{w.getsampwidth()*8}bit/{w.getnchannels()}声道）；删掉缓存后重跑')
         for s in items:
             w.setpos(round(s['start']*16000));raw=w.readframes(round((s['end']-s['start'])*16000))
             samples=np.frombuffer(raw,dtype=np.int16).astype(np.float32)/32768
+            seg_duration=len(samples)/16000
             text=s.get('alignment_text',s['text'])
-            result=whisperx.align([{'start':0,'end':len(samples)/16000,'text':text}],model,metadata,samples,'cpu',return_char_alignments=False)
-            words=[]
-            for word in result['word_segments']:
-                word=dict(word)
-                if 'start' not in word or 'end' not in word or not 0<=word['start']<word['end']<=len(samples)/16000+.05:
-                    issues.append({'id':s.get('id'),'word':word,'reason':'missing_or_invalid_time'});continue
-                word['start']+=s['start'];word['end']+=s['start'];words.append(word)
-            if not words:issues.append({'id':s.get('id'),'reason':'no_aligned_words'})
+            result=whisperx.align([{'start':0,'end':seg_duration,'text':text}],model,metadata,samples,'cpu',return_char_alignments=False)
+            words=_resolve_word_segments(result['word_segments'],s['start'],seg_duration,s.get('id'),issues,warnings)
             rows.append({'start':s['start'],'end':s['end'],'text':s['text'],'alignment_text':text,'words':words,'id':s.get('id')})
-    report={'fingerprint':fingerprint,'source_audio_sha256':fingerprint['audio'],'duration':duration,'segments':rows,'issues':issues,'status':'alignment_failed' if issues else 'aligned_review_required','alignment_review':'pending','note':'Original text retained. Check numbers, context, boundaries and playback before marking cuts verified.'}
+    report={'fingerprint':fingerprint,'source_audio_sha256':fingerprint['audio'],'duration':duration,'segments':rows,'issues':issues,'warnings':warnings,'status':'alignment_failed' if issues else 'aligned_review_required','alignment_review':'pending','note':'Original text retained. Check numbers, context, boundaries and playback before marking cuts verified.'}
     out.parent.mkdir(parents=True,exist_ok=True);out.write_text(json.dumps(report,ensure_ascii=False,indent=2),encoding='utf-8');return report
 if __name__=='__main__':
     from platform_tools import force_utf8

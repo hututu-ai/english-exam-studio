@@ -22,6 +22,13 @@ https://github.com/hututu-ai/english-exam-studio
 
 [开始安装](#怎么安装或更新) · [开始生成](#怎么生成自己的课件) · [下载完整安装包](https://github.com/hututu-ai/english-exam-studio/releases/latest/download/english-exam-studio.zip) · [反馈问题](https://github.com/hututu-ai/english-exam-studio/issues)
 
+## 1.0.127：听力高容错、大幅提速与 20MB 大文件引导
+
+- **听力拆解更稳更快**：首次安装默认改为轻量 `faster-whisper` + 内置 `imageio-ffmpeg`（免 2GB+ PyTorch、免手工配系统 FFmpeg，原生自带逐词时间戳），支持 `--mirror cn` 国内镜像；切片与大 WAV 自动转单声道 64kbps MP3 防单文件撑爆；WhisperX 对齐遇到个别数字/符号缺时间时自动线性插值不再整卷崩溃；题组与逐题匹配自动归一化缩写与数字并支持模糊匹配，个别难题允许 `--allow-partial` 保留其余切片并在页面提供一键播放题组入口。
+- **生成速度大幅提升**：`SKILL.md` 从 55KB 精简到约 13KB；`quick_words` 词频、精听挖空字符下标（支持直接写 `text`）与引文弯直引号由 `build.py` 自动计算纠正；内容复核默认启用 `--scope focused`（高风险逐项 + 常规按章汇总）与 `--merge` 增量保留，`qa_report.py init --prefill-machine` 自动预填纯机检通过项，大幅减少返工与耗时。
+- **防 AI 手写假网页 + 顶栏快捷字号**：顶栏明面新增快捷 **`A− / A＋`**（保留「显示设置 → 字号」的 `48 · 投屏`、`56 · 超大`），顶栏与页脚带 **`讲卷鸭官方模板 · v1.0.127`** 验真标识，1 秒分辨真官模与 AI 手写简陋网页。
+- **WorkBuddy 超过 20MB 文件引导**：新增 [20MB 以上大文件导入指南](references/large-files.md) 与 Windows 一键拖放工具 `音频瘦身到20MB以内.bat`（支持工作区文件夹、一键复制路径、64kbps 音频瘦身、分批拍照）。
+
 ## 1.0.126：投屏字号与听力修复
 
 - 在「显示设置 → 字号」选「48 · 投屏」或「56 · 超大」。原文、题目、解析、听力译文和填写区会随字号放大，刷新和导出后保留所选大小。 44px 起切换为投屏单栏，可用顶部「看原文」「到讲评」在两处跳转。

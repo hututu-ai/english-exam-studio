@@ -47,6 +47,25 @@ def runtime_root():
         return (Path(local_app_data) if local_app_data else Path.home()/'AppData/Local')/'english-exam-studio'
     return Path.home()/'.cache/english-exam-studio'
 
+def _bundled_ffmpeg():
+    """Find ffmpeg bundled by imageio-ffmpeg in current Python or our isolated speech-env/whisperx-env."""
+    try:
+        import imageio_ffmpeg
+        exe=imageio_ffmpeg.get_ffmpeg_exe()
+        if exe and Path(exe).is_file():return str(Path(exe).resolve())
+    except Exception:
+        pass
+    for env_name in ('speech-env','whisperx-env'):
+        env_root=runtime_root()/env_name
+        if not env_root.is_dir():continue
+        for bin_dir in env_root.rglob('imageio_ffmpeg/binaries'):
+            if not bin_dir.is_dir():continue
+            for item in sorted(bin_dir.iterdir()):
+                if item.is_file() and item.name.lower().startswith('ffmpeg'):
+                    if IS_WINDOWS and item.suffix.lower()!='.exe':continue
+                    return str(item.resolve())
+    return None
+
 def find_tool(*names):
     for name in names:
         key={'ffmpeg':'FFMPEG_BIN','ffprobe':'FFPROBE_BIN'}.get(name)
@@ -70,7 +89,26 @@ def find_tool(*names):
         found=shutil.which(name)
         if found and IS_WINDOWS and name in WHISPER_NAMES and Path(found).suffix.lower()!='.exe':continue
         if found:return found
+        if name=='ffmpeg':
+            bundled=_bundled_ffmpeg()
+            if bundled:return bundled
     return None
+
+def ffmpeg_duration(path,ffmpeg=None,timeout=30):
+    """Fallback duration probe using `ffmpeg -i` when standalone ffprobe is absent (e.g. imageio-ffmpeg)."""
+    import subprocess
+    exe=ffmpeg or find_tool('ffmpeg')
+    if not exe:return None
+    try:
+        r=subprocess.run([exe,'-hide_banner','-i',str(path)],capture_output=True,text=True,encoding='utf-8',errors='replace',timeout=timeout)
+    except (OSError,subprocess.SubprocessError):
+        return None
+    text=(r.stderr or '')+(r.stdout or '')
+    if not re.search(r'Stream\s+#\d+:\d+.*?Audio:',text):return None
+    m=re.search(r'Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)',text)
+    if not m:return None
+    dur=int(m.group(1))*3600+int(m.group(2))*60+float(m.group(3))
+    return dur if dur>0 else None
 
 def ffmpeg_bin():
     return find_tool('ffmpeg') or 'ffmpeg'

@@ -62,9 +62,9 @@ Python、FFmpeg、转写模型是不同的东西。安装 Python 不会自动安
 
 ## 3. 听力转写的两条路线
 
-### 路线 A：本地 whisper.cpp
+### 路线 A：轻量 `faster-whisper`（推荐新装，免 PyTorch）或已有 WhisperX
 
-助手需要确认 `whisper-cli` 可调用，并找到与其兼容、实际存在的模型文件。模型路径通过 `--model` 或 `WHISPER_MODEL` 提供，不能照抄别人的电脑路径。程序和模型通常需要分别准备；模型的速度与准确性取决于机器和录音，专名、否定、重复朗读等仍要核对。[whisper.cpp 官方说明](https://github.com/ggml-org/whisper.cpp)
+新环境推荐运行 `python3 scripts/speech_runtime.py prepare --install-approved --mirror cn`：仅安装约 80–150MB 的 `faster-whisper`（免装 2GB+ PyTorch 与 nltk），原生输出逐词时间戳，国内网络加 `--mirror cn` 即可快速完成；电脑上已有 WhisperX 或 `whisper.cpp` 时直接复用，不必重装。
 
 ### 路线 B：复用可靠的带时间转写
 

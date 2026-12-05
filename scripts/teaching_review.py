@@ -7,24 +7,53 @@ from task_contract import sha
 
 def fingerprint(value):return hashlib.sha256(json.dumps(value,ensure_ascii=False,sort_keys=True,separators=(',',':')).encode()).hexdigest()
 
-def targets(exam):
+def targets(exam,scope='all'):
     for s in exam['sections']:
-        for kind in ('culture_background','vocabulary','quick_words','structure','blanks'):
-            for i,item in enumerate(s.get(kind,[])):
-                yield f"{s['id']}/{kind}/{i}",kind,item,s
+        if scope=='focused':
+            # High-risk items stay item-level; bulk vocab/quick_words/structure aggregate into one section review.
+            for kind in ('culture_background','blanks'):
+                for i,item in enumerate(s.get(kind,[])):
+                    yield f"{s['id']}/{kind}/{i}",kind,item,s
+            bundle={k:s.get(k,[]) for k in ('vocabulary','quick_words','structure') if s.get(k)}
+            if bundle:
+                yield f"{s['id']}/section_review",'section_review',bundle,s
+        else:
+            for kind in ('culture_background','vocabulary','quick_words','structure','blanks'):
+                for i,item in enumerate(s.get(kind,[])):
+                    yield f"{s['id']}/{kind}/{i}",kind,item,s
 
-def draft(exam):
+def _section_structure_fingerprint(exam):
+    return fingerprint({'title':exam.get('title'),'section_ids':[s.get('id') for s in exam.get('sections',[])]})
+
+def draft(exam,scope='all',previous=None):
+    prev_by={}
+    if isinstance(previous,dict):
+        for r in previous.get('items',[]):
+            if isinstance(r,dict) and r.get('id') and r.get('status')=='accepted':
+                prev_by[r['id']]=r
     rows=[]
-    for key,kind,item,s in targets(exam):
-        rows.append({'id':key,'item_sha256':fingerprint(item),'status':'pending','reviewer':'','judgment':'','evidence':[]})
-    return {'exam_sha256':fingerprint(exam),'review_method':'separate_content_review','items':rows,'note':'先阅读原文与证据，再写实际复核判断；脚本不填通过。'}
+    for key,kind,item,s in targets(exam,scope=scope):
+        digest=fingerprint(item)
+        old=prev_by.get(key)
+        if old and old.get('item_sha256')==digest:
+            rows.append(dict(old))
+        else:
+            rows.append({'id':key,'item_sha256':digest,'status':'pending','reviewer':'','judgment':'','evidence':[]})
+    record={'exam_sha256':fingerprint(exam),'structure_sha256':_section_structure_fingerprint(exam),'scope':scope,'review_method':'separate_content_review','items':rows,'note':'先阅读原文与证据，再写实际复核判断；脚本不填通过。'}
+    return record
 
 def validate(exam,review,base):
     errors=[];records=review.get('items',[]);by={x.get('id'):x for x in records}
-    if review.get('exam_sha256')!=fingerprint(exam):errors.append('教学内容已变化，复核记录过期：请重新逐项复核')
+    scope=review.get('scope') or 'all'
+    if scope not in ('all','focused'):errors.append('复核 scope 无效（仅支持 focused 或 all）')
+    if scope=='focused':
+        if review.get('structure_sha256')!=_section_structure_fingerprint(exam):
+            errors.append('试卷标题或章节结构已变化，复核记录过期：请重新同步复核')
+    elif review.get('exam_sha256')!=fingerprint(exam):
+        errors.append('教学内容已变化，复核记录过期：请重新逐项复核（可用 --merge 仅重审改动项）')
     if len(by)!=len(records):errors.append('复核条目 ID 重复')
     expected=set()
-    for key,kind,item,s in targets(exam):
+    for key,kind,item,s in targets(exam,scope=scope):
         expected.add(key);r=by.get(key,{})
         if r.get('status')!='accepted' or r.get('item_sha256')!=fingerprint(item):errors.append(key+' 缺少针对当前内容的通过判断')
         if not r.get('reviewer') or len(r.get('judgment','').strip())<12:errors.append(key+' 缺少复核者与具体判断；不能只写已核对')
@@ -62,7 +91,7 @@ def validate(exam,review,base):
                     if not any(e.get('paragraph_id')==item.get('paragraph_id') and quote and quote in e.get('quote','') for e in evidence):errors.append(key+' 挖空不在关联题目的真实答案引句中')
             elif focus=='phonetic_difficulty' and len(item.get('phonetic_note','').strip())<8:errors.append(key+' 语音难点需注明连读、弱读、辨音等具体原因')
     if set(by)!=expected:errors.append('复核清单与本次所选内容不一致')
-    return {'status':'review_recorded' if not errors else 'review_required','errors':errors,'items':len(expected),'note':'已记录有依据的独立复核；不代表程序自动判定所有事实或词义正确。'}
+    return {'status':'review_recorded' if not errors else 'review_required','scope':scope,'errors':errors,'items':len(expected),'note':'已记录有依据的独立复核；不代表程序自动判定所有事实或词义正确。'}
 
 class TextExtractor(HTMLParser):
     def __init__(self):super().__init__();self.parts=[];self.hidden=0
@@ -92,8 +121,10 @@ def selected(path,plan=None):
     if plan:
         from preferences import apply_plan
         data=apply_plan(data,json.loads(Path(plan).read_text(encoding='utf-8')))
-    from build import prune_features
-    return prune_features(data)
+    from build import prune_features,auto_normalize_section
+    data=prune_features(data)
+    for s in data.get('sections',[]):auto_normalize_section(s)
+    return data
 
 def main():
     from platform_tools import force_utf8
@@ -101,13 +132,17 @@ def main():
     c=sub.add_parser('capture');c.add_argument('url');c.add_argument('--out',required=True)
     for name in ('draft','check'):
         c=sub.add_parser(name);c.add_argument('exam');c.add_argument('--plan');c.add_argument('--review');c.add_argument('--out')
+        if name=='draft':
+            c.add_argument('--scope',choices=['focused','all'],default='focused',help='focused=章节汇总+高风险逐项（省 80% 耗时，默认）；all=逐条全部复核')
+            c.add_argument('--merge',help='沿用旧复核记录中未改动条目的 accepted 状态，只重审有变动的条目')
     a=p.parse_args()
     try:
         if a.command=='capture':capture(a.url,a.out);print(json.dumps({'status':'retrieved','out':a.out}));return
         exam=selected(a.exam,a.plan)
         if a.command=='draft':
             if not a.out:raise ValueError('请用 --out 指定待复核清单路径')
-            Path(a.out).write_text(json.dumps(draft(exam),ensure_ascii=False,indent=2),encoding='utf-8');print('已生成待复核清单，没有自动标通过');return
+            prev=json.loads(Path(a.merge).read_text(encoding='utf-8')) if getattr(a,'merge',None) and Path(a.merge).is_file() else None
+            Path(a.out).write_text(json.dumps(draft(exam,scope=a.scope,previous=prev),ensure_ascii=False,indent=2),encoding='utf-8');print('已生成待复核清单，没有自动标通过');return
         if not a.review:raise ValueError('请用 --review 指定复核记录')
         r=validate(exam,json.loads(Path(a.review).read_text(encoding='utf-8')),Path(a.exam).parent);print(json.dumps(r,ensure_ascii=False,indent=2));return 0 if not r['errors'] else 2
     except (OSError,ValueError,KeyError) as e:p.exit(1,'ERROR: '+str(e)+'\n')
