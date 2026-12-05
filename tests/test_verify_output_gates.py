@@ -110,9 +110,12 @@ class VerifyOutputGates(unittest.TestCase):
             (self.out/'audio'/'link.wav').symlink_to(self.out/'audio'/'Q1.wav')
         except (OSError,NotImplementedError) as error:
             self.skipTest(f'本机不支持创建软链接：{error}')
+        dest=self.base/'lesson.zip'
+        dest.write_bytes(b'previous delivery')
         with self.assertRaises(ValueError) as caught:
-            package(self.out,self.base/'lesson.zip',allow_unchecked=True)
+            package(self.out,dest,allow_unchecked=True)
         self.assertIn('交付文件夹不能包含软链接',str(caught.exception))
+        self.assertEqual(dest.read_bytes(),b'previous delivery')
 
     def test_every_check_message_is_asserted_somewhere_in_the_tests(self):
         """守卫：交付闸门里每条判据的说明，都必须在测试里被断言过（哪怕只匹配其中一段）。

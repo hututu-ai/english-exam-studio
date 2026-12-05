@@ -49,9 +49,7 @@ class WindowsOneClickBatch(unittest.TestCase):
             self.assertNotIn(needle,self.text,f'Windows 批处理里不该出现 {needle}')
 
     def test_batch_is_shipped_inside_the_release_zip(self):
-        names=[p.name for p in ROOT.rglob('*') if p.is_file() and not p.is_symlink()
-               and not any(x.startswith('.') or x in ('dist','work','__pycache__') for x in p.relative_to(ROOT).parts)
-               and p.suffix not in ('.pyc','.zip') and p.name not in ('install-manifest.json','SHA256SUMS.txt')]
+        names=[p.name for p in package_skill.shipped_files(ROOT)]
         self.assertIn('一键体检.bat',names,'它必须随发布包一起发给老师，否则等于没有')
 
     def test_referenced_script_exists(self):

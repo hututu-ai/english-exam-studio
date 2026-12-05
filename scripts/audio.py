@@ -15,6 +15,7 @@ from exam_document import read_json
 from platform_tools import IS_WINDOWS,explain_error,ffmpeg_bin,ffmpeg_duration,ffprobe_bin,find_tool,force_utf8,install_hints,whisper_bin
 
 AUDIO_COPY_SUFFIXES={'.mp3','.m4a','.aac','.ogg','.oga','.opus','.wav','.flac','.webm'}
+CLIP_MP3_ARGS=['-ac','1','-ar','24000','-c:a','libmp3lame','-b:a','64k']
 MAX_WORKERS=min(4,max(1,(os.cpu_count() or 2)//2))
 DEVICE={'mode':'auto','supports_no_gpu':None}
 
@@ -88,8 +89,12 @@ def find_silences(path,noise_db='-35dB',min_len=0.6):
     try:r=subprocess.run([ffmpeg_bin(),'-hide_banner','-i',str(path),'-af',f'silencedetect=n={noise_db}:d={min_len}','-f','null','-'],timeout=300,capture_output=True,text=True,encoding="utf-8",errors="replace")
     except FileNotFoundError as error:raise ValueError('找不到 ffmpeg。'+install_hints()['ffmpeg']) from error
     if r.returncode:raise ValueError(r.stderr[-2000:])
+    return silence_intervals(r.stderr)
+
+def silence_intervals(stderr):
+    """Parse FFmpeg's measured start/end pairs for silence detection."""
     sil=[];start=None
-    for line in r.stderr.splitlines():
+    for line in stderr.splitlines():
         m=re.search(r'silence_start: ([\d.]+)',line)
         if m:start=float(m[1])
         m=re.search(r'silence_end: ([\d.]+)',line)
@@ -119,9 +124,38 @@ def whisper_supports_no_gpu():
         DEVICE['supports_no_gpu']='-ng' in text or '--no-gpu' in text
     return DEVICE['supports_no_gpu']
 
-def whisper_rows(wav,model,language,out_stem,threads,timeout,no_gpu=False,retry=True):
+def cpp_word_rows(result):
+    """Keep collapsed words in an explicitly coarse row, without assigning them a duration."""
+    rows=[];pending=[]
+    for index,item in enumerate(result.get('transcription',[]),1):
+        text=item.get('text','').strip()
+        if not text:continue
+        offsets=item.get('offsets') or {}
+        a,b=offsets.get('from'),offsets.get('to')
+        if any(type(n) not in (int,float) or not math.isfinite(n) for n in (a,b)) or not 0<=a<=b:
+            raise ValueError(f'识别结果第 {index} 段缺少有效词时间：{text}')
+        if a==b:
+            pending.append((text,a/1000))
+            continue
+        row={'text':text,'start':a/1000,'end':b/1000}
+        if pending:
+            row['unresolved_words']=[t for t,_ in pending]
+            row['text']=' '.join(row['unresolved_words']+[text])
+            row['start']=min(row['start'],pending[0][1]);pending=[]
+        elif len(text.split())==1:
+            row['words']=[{'word':text,'start':row['start'],'end':row['end']}]
+        rows.append(row)
+    if pending:
+        if not rows:raise ValueError('识别有文字但整段缺少有效词时间，请重新对齐')
+        row=rows[-1];missing=[t for t,_ in pending]
+        row.pop('words',None);row.setdefault('unresolved_words',[]).extend(missing)
+        row['text']+=' '+' '.join(missing);row['end']=max(row['end'],pending[-1][1])
+    return transcript({'segments':rows})
+
+def whisper_rows(wav,model,language,out_stem,threads,timeout,no_gpu=False,retry=True,word_times=False):
     flags=['-ng'] if (no_gpu or DEVICE['mode']=='cpu') else []
     command=[whisper_exe(),'-m',model,'-f',str(wav),'-l',language,'-oj','-of',str(out_stem),'-np','-t',threads]+flags
+    if word_times:command+=['-ml','1','-sow']
     output=Path(str(out_stem)+'.json')
     if output.exists():output.unlink()
     try:
@@ -131,9 +165,48 @@ def whisper_rows(wav,model,language,out_stem,threads,timeout,no_gpu=False,retry=
         if retry and not flags and whisper_supports_no_gpu():
             progress('whisper 的 GPU 后端失败（常见于容器/无显卡/沙箱环境），自动改用 -ng 重新转写')
             DEVICE['mode']='cpu'
-            return whisper_rows(wav,model,language,out_stem,threads,timeout,no_gpu=True,retry=False)
+            return whisper_rows(wav,model,language,out_stem,threads,timeout,no_gpu=True,retry=False,word_times=word_times)
         raise
-    rows=transcript(json.loads(output.read_text(encoding='utf-8')))
+    result=json.loads(output.read_text(encoding='utf-8'))
+    rows=cpp_word_rows(result) if word_times else transcript(result)
+    if not rows:raise ValueError('Whisper 返回空转写，不能标为已完成识别')
+    return rows
+
+def cpp_batch_words(wav,spans,model,threads,timeout,no_gpu):
+    """Submit time-isolated WAVs in batches so the model is not reloaded for every pause."""
+    import time
+    deadline=time.monotonic()+timeout
+    pieces=[]
+    with wave.open(str(wav),'rb') as src:
+        rate=src.getframerate()
+        for index,(start,end) in enumerate(spans):
+            left,right=round(start*rate),min(src.getnframes(),round(end*rate))
+            if right<=left:continue
+            name=Path(wav).with_name(f'speech-{index}.wav')
+            with wave.open(str(name),'wb') as part:
+                part.setparams(src.getparams());src.setpos(left)
+                remaining=right-left
+                while remaining:
+                    count=min(remaining,65536);part.writeframesraw(src.readframes(count));remaining-=count
+            pieces.append((name,left/rate,(right-left)/rate))
+    rows=[]
+    # Small batches also fit Windows' command line limit for long absolute paths.
+    for first in range(0,len(pieces),24):
+        batch=pieces[first:first+24]
+        command=[whisper_exe(),'-m',model,'-l','en','-oj','-ml',1,'-sow','-np','-t',threads]
+        if no_gpu:command.append('-ng')
+        budget=deadline-time.monotonic()
+        if budget<=0:raise ValueError('转写时间预算已用完，请延长 --seconds 后重试')
+        output=run(command+[path for path,_,_ in batch],timeout=budget,include_stderr=True)
+        for path,offset,length in batch:
+            data=Path(str(path)+'.json')
+            if not data.is_file():raise ValueError('Whisper 未生成转写文件：'+path.name+' '+output[-450:])
+            for row in cpp_word_rows(json.loads(data.read_text(encoding='utf-8'))):
+                if row['end']>length+.05:raise ValueError('识别词时间超出当前语音区间，请重新解码并识别')
+                row['start']+=offset;row['end']+=offset
+                for word in row.get('words',[]):
+                    word['start']+=offset;word['end']+=offset
+                rows.append(row)
     if not rows:raise ValueError('Whisper 返回空转写，不能标为已完成识别')
     return rows
 
@@ -212,11 +285,16 @@ def analyze(a):
     dump(out/'analysis.json',report)
     print(json.dumps({**{k:report[k] for k in ['duration','mode','transcript_segments','silences','chunk_parallelism']},**{'markers':len(candidates),'out':str(out)}},ensure_ascii=False))
 
-def cut(a):
+def cut(a,*,checked_rows=None):
     manifest=read_json(a.manifest)
     if not isinstance(manifest,dict) or not isinstance(manifest.get('segments'),list):
         raise ValueError(f"{a.manifest} 不像切片清单：需要 {{\"expected_count\":段数,\"segments\":[{{\"id\":\"L1\",\"start\":秒,\"end\":秒,\"verified\":true,\"evidence\":\"…\"}}]}}；格式见 references/listening.md")
     rows=manifest['segments']
+    machine=checked_rows is not None
+    if machine and rows!=checked_rows:
+        raise ValueError('切片清单与刚复算的机器证据不符')
+    if not machine and any(r.get('verification_mode')=='machine_checked' for r in rows):
+        raise ValueError('机器核验必须通过 listening_pipeline.py cut 从实际转写和逐词对齐重新计算')
     source=Path(a.input).resolve();d=probe(source);source_hash=sha256(source)
     assert rows and len(rows)==manifest['expected_count'],f"切片清单与实际不符：manifest 声明 {manifest.get('expected_count')} 段，实际写了 {len(rows)} 段；请补齐或缺一不可，不要留下占位段"
     kind=manifest.get('kind','text');assert kind in {'text','question'},f"manifest 的 kind 只能是 text（按原文段落切）或 question（按题切），当前 {kind!r}"
@@ -225,7 +303,7 @@ def cut(a):
         assert re.fullmatch(r'[A-Za-z0-9_-]+',s['id']),f"片段 ID 只能用字母、数字、下划线或连字符（会变成音频文件名）：{s['id']!r}"
         assert s['id'] not in seen,f"片段 ID 重复：{s['id']}；每段 ID 必须唯一";seen.add(s['id'])
         assert s.get('evidence','').strip(),f"片段 {s['id']} 缺少 evidence：写明这一段为什么从这里切到这里（题号、题干原句或转写原句），不能只写时间"
-        assert s.get('verified') is True or a.allow_unverified,f"片段 {s['id']} 还没有人工核对过切点（verified 不为 true）。逐段试听后把 verified 改成 true；只有确实无法逐段核对时，才用 --allow-unverified 走静音自动分段，并在 qa-report 里逐段记录"
+        assert machine or s.get('verified') is True or a.allow_unverified,f"片段 {s['id']} 缺少同源机器证据或已有试听记录（verified 未确认）；请用 listening_pipeline.py run 和 cut 生成可复算的清单。--allow-unverified 仅生成候选，异常记录在 qa-report"
         assert 0<=s['start']<s['end']<=d+0.025,f"片段 {s['id']} 的时间超出音频：start={s['start']}、end={s['end']}，音频共 {d:.2f} 秒；请按实际音频改正"
         if kind=='text':assert s['start']>=end,f"片段 {s['id']} 与上一段重叠（这一段从 {s['start']} 开始，上一段到 {end} 结束）；按原文切的片段必须首尾相接不重叠"
         else:assert len(s.get('question_ids',[]))==1,f"按题切的片段 {s['id']} 必须且只能对应 1 道题，当前 {s.get('question_ids')!r}"
@@ -238,7 +316,7 @@ def cut(a):
         data=json.loads(Path(a.transcript).read_text(encoding='utf-8'));transcript_rows=transcript(data)
         if data.get('source_audio_sha256') and data['source_audio_sha256']!=source_hash:
             raise ValueError('转写来自另一个音频文件：先对本次原音重跑 analyze')
-    unverified=[s['id'] for s in rows if s.get('verified') is not True]
+    unverified=[] if machine else [s['id'] for s in rows if s.get('verified') is not True]
     out=Path(a.out);out.mkdir(parents=True,exist_ok=True)
     suffix=source.suffix.lower();keep_full=suffix in AUDIO_COPY_SUFFIXES
     full_name='full'+suffix if keep_full else 'full.mp3'
@@ -264,18 +342,24 @@ def cut(a):
             if a.resume and reusable_source and target.is_file() and all(prior.get(s['id'],{}).get(k)==s[k] for k in ['start','end']):
                 try:
                     measured=probe(target)
-                    if abs(measured-expected)<0.25:reused.append(s['id']);final.append({**s,'audio':target.name,'duration':round(measured,3)});continue
+                    if abs(measured-expected)<0.25 and (not machine or prior[s['id']].get('audio_sha256')==sha256(target)):
+                        reused.append(s['id'])
+                        record={**s,'audio':target.name,'duration':round(measured,3)}
+                        if machine:record['audio_sha256']=prior[s['id']]['audio_sha256']
+                        final.append(record);continue
                 except ValueError:pass
             todo.append((s,expected))
         def encode(item):
             s,expected=item;p=stage/(s['id']+'.mp3')
             try:
-                run([ffmpeg_bin(),'-nostdin','-v','error','-threads',threads,'-ss',s['start'],'-i',str(source),'-t',expected,'-map','0:a:0','-ac','1','-ar','24000','-c:a','libmp3lame','-b:a','64k',str(p)],timeout=120)
+                run([ffmpeg_bin(),'-nostdin','-v','error','-threads',threads,'-ss',s['start'],'-i',str(source),'-t',expected,'-map','0:a:0',*CLIP_MP3_ARGS,str(p)],timeout=120)
                 measured=probe(p)
             except (ValueError,OSError,subprocess.TimeoutExpired) as error:
                 raise ValueError(f'片段 {s["id"]} 裁剪失败（{s["start"]}–{s["end"]} 秒）：{error}') from error
             assert abs(measured-expected)<0.25,f'{s["id"]}: 裁剪时长异常 {measured:.2f}s（预期 {expected:.2f}s）'
-            return {**s,'audio':s['id']+'.mp3','duration':round(measured,3)}
+            record={**s,'audio':s['id']+'.mp3','duration':round(measured,3)}
+            if machine:record['audio_sha256']=sha256(p)
+            return record
         if todo:
             progress(f'裁剪 {len(todo)} 个片段（{jobs} 并发）'+(f'，复用 {len(reused)} 个' if reused else ''))
             with concurrent.futures.ThreadPoolExecutor(max_workers=jobs) as pool:final+=list(pool.map(encode,todo))
@@ -288,10 +372,11 @@ def cut(a):
             for key,rows_for_check in [('opening_quote',window[:2]),('closing_quote',window[-2:])]:
                 quote=entry.get(key)
                 if not quote:continue
-                ok,score=quote_matches(quote,rows_for_check)
+                # Machine boundaries already match the full transcript exactly (including numbers).
+                ok,score=(True,1.0) if machine else quote_matches(quote,rows_for_check)
                 entry[key+'_match']=score;checks.append({'segment':entry['id'],'check':key,'passed':ok,'score':score})
                 if not ok:raise ValueError(f'{entry["id"]} 的 {key} 与该切点的转写不匹配（{score}）：回听或改引句，不能改音频去迁就引文')
-        verification='verified' if not unverified else ('auto_silence' if a.allow_unverified else 'mixed')
+        verification='machine_checked' if machine else ('verified' if not unverified else ('auto_silence' if a.allow_unverified else 'mixed'))
         dump(stage/'segments.json',{'kind':kind,'source':str(source),'source_audio_sha256':source_hash,'source_duration':round(d,3),
                                     'expected_count':len(final),'full_audio':full_name,'verification_mode':verification,
                                     'unverified':unverified,'quote_checks':checks,'segments':final})

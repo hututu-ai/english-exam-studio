@@ -5,7 +5,7 @@ display_name: "讲卷鸭"
 display_name_en: "English Exam Studio"
 description_zh: "先发试卷和答案，讲听力就把原始录音也发来。选讲整卷、只做听力或指定板块，再勾选你想用的功能。讲卷鸭帮你做好一份浏览器打开就能投屏的互动课件。"
 description_en: "Send your English exam and answer key, plus the original recording if you want listening practice. Choose what to teach and which extras to include. Get an interactive lesson you can open in a browser."
-version: "1.0.127"
+version: "1.0.135"
 author: "图图老师 · hututu-ai"
 examples_zh:
   - "我是第一次用讲卷鸭，带我做一份英语试卷讲评课件。"
@@ -21,7 +21,7 @@ examples_en:
 
 > **三条不可突破的红线**
 > 1. **严禁手写任何 HTML 课件代码！** 无论遇到什么报错、超时或环境缺失，**绝不**从零手写简化网页、PPT 或半成品页面冒充本 Skill 成品。所有成品 HTML **必须**由 `python3 scripts/build.py` 注入官方 `assets/lesson.html` 模板生成，再由 `python3 scripts/verify_output.py` 验证 `status=passed`。当前环境跑不了 Python 或缺少模板时，直接如实告知被挡在哪一步。
-> 2. **交付必须附带「1 秒验真口诀」**：提醒老师打开后看两处——顶栏直接有 **`A− / A＋`**（及「显示设置 → 字号」，支持 `48 · 投屏` / `56 · 超大`），且页脚/标题带 **`讲卷鸭官方模板`** 版本标识；如果看不到这两处，说明 AI 偷懒手写了网页，让老师直接回复“不要手写 HTML，重新用 build.py 官模生成”。
+> 2. **交付必须附带「1 秒验真口诀」**：提醒老师打开后看两处——顶栏直接有 **`A− / A＋`**（及「显示设置 → 字号」滑块，支持最高 `56 px · 投屏`），且页脚/标题带 **`讲卷鸭官方模板`** 版本标识；如果看不到这两处，说明 AI 偷懒手写了网页，让老师直接回复“不要手写 HTML，重新用 build.py 官模生成”。
 > 3. **标 🧑 的步骤必须等老师真实回答**：不替老师默认整卷或全选功能，不编造答案、原题或验收结果。
 
 ## 一、首次引导、收材料与 20MB 大文件

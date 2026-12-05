@@ -65,11 +65,11 @@
 
 ## 听力接入三档回归（1.3.0）
 
-老师在别的环境里遇到两个典型故障：听力没出现在课件里、以及流程跑了很久没有结果。以下三条必须逐一实测，不能只看构建是否通过。
+老师在别的环境里遇到两个典型故障：听力没出现在课件里、以及流程跑了很久没有结果。以下场景必须逐一实测，不能只看构建是否通过。
 
 1. **完整分段档**：`--audio-bundle` 接入后，页面上每个 Text 有分段播放器、每题有小播放器，`full.mp3` 在完整录音窗口可播；跳转到目标秒数、复听次数、切段停播都实测。
-2. **静音自动分段档**：`cut --allow-unverified` 生成的成品仍然能播，页面出现“边界待核对”，build-report.json 的 pending_items 与 quality_gate.warnings 有 `audio_alignment_auto_silence`；qa-report.md 逐段写试听结论（`qa_report.py init OUTPUT` 会按 warnings 里的实际段落生成待填条目）。
-3. **整卷原音档**：没有 ffmpeg 或没有转写时，只给 `full_audio` 也能构建；页面标签是“整卷原音（未分段）”，报告里有 `audio_unsegmented` 警告，说明逐题复听需人工拖动。
+2. **静音自动分段档**：`cut --allow-unverified` 生成的成品仍然能播，页面出现“自动分段预览”，build-report.json 的 pending_items 与 quality_gate.warnings 有 `audio_alignment_auto_silence`。若同源证据完整，由生成端复算后记录自动核验；剩余疑点在 qa-report.md 中列明题组并由生成端处理。
+3. **整卷原音档**：没有 ffmpeg 或没有转写时，只给 `full_audio` 也能构建；页面标签是“整卷录音，尚未分段”，报告里有 `audio_unsegmented` 警告，说明逐题复听需人工拖动。
 4. **未提供音频档**：用 `audio_note` 写明缺项，页面显示该说明，不出现 src 为空或指向 undefined 的播放器；没有说明时构建必须报错而不是静默少一个章节。
 5. **答案链**：故意把一道官方答案改成错误字母，构建必须以 `answer_key_mismatch` 阻断；只改证据句而不改答案时，answer-audit.json 应出现 `evidence_option_low_overlap` 等待核项。
 

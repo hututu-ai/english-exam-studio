@@ -1,31 +1,49 @@
 #!/usr/bin/env python3
 """Audit source fidelity and delivery blockers separately from HTML structure."""
-import argparse,hashlib,json,re,difflib,subprocess
+import argparse,json,re,difflib,subprocess
 from pathlib import Path
-from audio_wiring import bundle_dir, wire_audio
+from audio_wiring import audio_material_hashes, bundle_dir, wire_audio, sha256 as digest
 from answers import answer_match
+from listening_boundaries import inspect as inspect_boundaries, machine_claim
 import section_kinds
 from platform_tools import force_utf8, ffprobe_bin
 
-def digest(p):return hashlib.sha256(Path(p).read_bytes()).hexdigest()
 def norm(t):return re.sub(r'\s+',' ',str(t).translate(str.maketrans({'“':'"','”':'"','‘':"'",'’':"'"}))).strip()
 def answers(v):return sorted(norm(x) for x in (v if isinstance(v,list) else [v]))
 def audit_exam(d,base,ledger_path=None,answer_key=None,audio_bundle=None):
     base=Path(base);issues=[];warnings=[]
+    fingerprints={}
+    def file_digest(path):
+        stat=path.stat()
+        key=(path.resolve(),stat.st_size,stat.st_mtime_ns,stat.st_ctime_ns)
+        if key not in fingerprints:
+            fingerprints[key]=digest(path)
+        return fingerprints[key]
     def add(code,location,message):issues.append({'code':code,'location':location,'message':message})
     def warn(code,location,message):warnings.append({'code':code,'location':location,'message':message})
+    ledger_path=Path(ledger_path) if ledger_path is not None else base/'source-ledger.json'
+    ledger=json.loads(ledger_path.read_text(encoding='utf-8')) if ledger_path.is_file() else None
+    registered_audio=audio_material_hashes({'materials':(ledger or {}).get('sources',[])})
     audio_report=None
-    if any(section_kinds.is_listening(s) and not s.get('audio') for s in d.get('sections',[])):
-        directory=bundle_dir(base,audio_bundle)
+    listening=[s for s in d.get('sections',[]) if section_kinds.is_listening(s)]
+    bindings={(s.get('audio_alignment') or {}).get('bundle_source_sha256') for s in listening}-{None}
+    stale_bindings=registered_audio and not bindings.issubset(registered_audio)
+    needs_wiring=stale_bindings or any(not s.get('audio') or s.get('audio_scope')=='full_paper' for s in listening)
+    if listening and (audio_bundle or needs_wiring):
+        known=registered_audio
+        if not known and not audio_bundle:
+            original=base/(d.get('full_audio_source') or d.get('full_audio') or '')
+            if original.is_file():known={file_digest(original)}
+        directory=bundle_dir(base,audio_bundle,known)
         if directory:audio_report=wire_audio(d,base,directory)
     secs=d.get('sections',[]);numeric=[int(q['id']) for s in secs for q in s.get('questions',[]) if str(q.get('id','')).isdigit()]
     if numeric!=sorted(numeric):add('question_order','sections','章节/题目顺序未按原卷题号递增；禁止按字符串排序 L1,L10,L2')
-    ledger=None
-    if ledger_path is None:ledger_path=base/'source-ledger.json'
-    ledger_path=Path(ledger_path)
-    if not ledger_path.is_file():add('source_ledger_missing','sources','缺少独立核对的 source-ledger.json；先读取原卷和答案，不能从成品反向生成台账')
+    candidates=[s for s in secs if machine_claim(s) or (s.get('audio_alignment') or {}).get('boundary')=='auto_silence']
+    checks=inspect_boundaries({**d,'sections':candidates},base,confined=False)
+    boundary_checks={row['section_id']:row for row in checks['sections']}
+    if ledger is None:add('source_ledger_missing','sources','缺少独立核对的 source-ledger.json；先读取原卷和答案，不能从成品反向生成台账')
     else:
-        ledger=json.loads(ledger_path.read_text(encoding='utf-8'));sources=ledger.get('sources',[])
+        sources=ledger.get('sources',[])
         if any(q.get('answer_status')=='official' for s in secs for q in s.get('questions',[])) and not any(x.get('role')=='answers' for x in sources):add('official_answer_file','sources','官方答案必须关联role=answers的原始答案文件')
         if not sources:add('source_files_missing','sources','台账必须保留原始材料路径、用途和SHA256')
         for source in sources:
@@ -35,7 +53,7 @@ def audit_exam(d,base,ledger_path=None,answer_key=None,audio_bundle=None):
                 if source.get('kind')!='image_pages':add('source_pages_kind',source.get('path',''),'声明 pages 的原始材料应带 kind=image_pages（由 scripts/image_pages.py 生成）')
                 for page in pages:
                     page_path=ledger_path.parent/page.get('path','')
-                    if not page_path.is_file() or digest(page_path)!=page.get('sha256'):
+                    if not page_path.is_file() or file_digest(page_path)!=page.get('sha256'):
                         add('source_page_hash',f"{source.get('path','')}#{page.get('index')}",'原卷图片缺失、被替换或重拍，指纹不符')
                 try:
                     from image_pages import page_set_digest
@@ -46,7 +64,12 @@ def audit_exam(d,base,ledger_path=None,answer_key=None,audio_bundle=None):
                          f"原卷是跨页照片：{source.get('page_count')} 张图共 {source.get('logical_pages')} 页（一张图并排两页），逐页核对题号与漏页时必须左右页分别看")
             else:
                 path=ledger_path.parent/source.get('path','')
-                if not path.is_file() or digest(path)!=source.get('sha256'):add('source_hash',source.get('path',''),'原始材料缺失或指纹不符')
+                if not path.is_file() or file_digest(path)!=source.get('sha256'):add('source_hash',source.get('path',''),'原始材料缺失或指纹不符')
+        original=d.get('full_audio_source') or d.get('full_audio')
+        if listening and original and registered_audio:
+            path=base/original
+            if not path.is_file() or file_digest(path) not in registered_audio:
+                add('audio_source_not_registered','full_audio','课件整卷录音与原件台账登记的指纹不符')
         expected=ledger.get('sections',[])
         scope=d.get('generation_scope',{})
         if scope.get('partial'):
@@ -90,12 +113,20 @@ def audit_exam(d,base,ledger_path=None,answer_key=None,audio_bundle=None):
         if section_kinds.is_listening(s):
             if len(pars)==1 and (pars[0].get('speaker')=='M/W' or re.search(r'\bM\s*:',pars[0].get('text','')) and re.search(r'\bW\s*:',pars[0].get('text',''))):add('dialogue_collapsed',sid,'多说话者对话合成一个段落，请按话轮保存说话者、原文与翻译')
             audio=base/s.get('audio','');same=[];whole_ranges=[]
+            audio_size=audio.stat().st_size if audio.is_file() else None
             for q in qs:
                 qa=base/q.get('audio','');ctx=q.get('audio_context',{})
-                if audio.is_file() and qa.is_file() and digest(audio)==digest(qa):same.append(str(q['id']))
+                if audio_size is not None and qa.is_file() and qa.stat().st_size==audio_size:
+                    if file_digest(audio)==file_digest(qa):same.append(str(q['id']))
                 if ctx.get('start')==0 and isinstance(ctx.get('end'),(int,float)) and abs(ctx['end']-s.get('audio_duration',-100))<.25:whole_ranges.append(str(q['id']))
                 if re.search(r'教师.{0,8}(快进|拖动)|自行.{0,8}(快进|定位)',ctx.get('selection_reason','')):add('manual_audio_workaround',str(q['id']),'不能让老师自行拖动来代替逐题切割')
-            if len(qs)>1 and (len(same)==len(qs) or len(whole_ranges)==len(qs)):add('question_audio_cloned',sid,'本组所有题后音频均复制整段或覆盖完整Text；文件数不证明逐题切割完成')
+            result=boundary_checks.get(str(sid),{})
+            if len(qs)>1 and (len(same)==len(qs) or len(whole_ranges)==len(qs)):
+                # Different evidence phrases can require the same full sentence. Only clear the
+                # clone guard when every question's anchors, bounds and actual audio were rechecked.
+                checked_ids={row['question_id'] for row in result.get('question_clips',[])}
+                if result.get('status')!='machine_checked' or checked_ids!={str(q['id']) for q in qs}:
+                    add('question_audio_cloned',sid,'本组所有题后音频均复制整段或覆盖完整Text；文件数不证明逐题切割完成')
             alignment=s.get('audio_alignment')
             if not s.get('audio'):
                 if s.get('audio_note'):warn('listening_audio_not_provided',sid,'未提供听力音频：'+str(s['audio_note'])+'；HTML 会显示该说明，交付文件里要写明缺项')
@@ -104,8 +135,12 @@ def audit_exam(d,base,ledger_path=None,answer_key=None,audio_bundle=None):
             elif alignment.get('mode')=='unsegmented':
                 warn('audio_unsegmented',sid,'听力未分段：HTML 使用整卷原音并标注「整卷原音（未分段）」，逐题复听与精听挖空需人工拖动；交付说明必须写明')
             else:
-                # boundary 必须写明：页面只在 auto_silence/未分段时标「边界待核对」，缺省不写等于让页面显示成已核对（schema 要求这个字段）。
+                # boundary 必须写明：页面会区分静音自动分段和整卷未分段，缺省不写等于让页面显示成已核对（schema 要求这个字段）。
                 boundary=alignment.get('boundary')
+                if result.get('status')=='machine_checked':continue
+                if machine_claim(s):
+                    add('audio_machine_boundary',sid,result.get('reason','缺少可重算的边界证据'))
+                    continue
                 if boundary not in ('verified','auto_silence'):
                     add('audio_alignment_boundary_missing',sid,'对齐缺少 boundary 或取值不认识：请写明切点是人已逐段试听核对（verified）还是静音自动分段（auto_silence）；不写会让页面看起来像已核对')
                     boundary='auto_silence'
@@ -117,12 +152,12 @@ def audit_exam(d,base,ledger_path=None,answer_key=None,audio_bundle=None):
                 except (OSError,ValueError,subprocess.CalledProcessError,subprocess.TimeoutExpired):add('audio_probe',sid,'无法测量实际音频时长');continue
                 if abs(duration-(end-start))>.3:add('audio_source_duration',sid,'整段实际时长与原音切点不符')
                 if not path.is_file():
-                    if boundary=='auto_silence':warn('audio_alignment_auto_silence',sid,'无时间转写，已核对文件时长，语义边界仍需逐段试听');continue
+                    if boundary=='auto_silence':warn('audio_alignment_auto_silence',sid,'缺少同源时间转写，生成端先补齐该组证据并重新核验');continue
                     add('audio_transcript_hash',sid,'转写证据缺失');continue
-                if digest(path)!=alignment.get('transcript_sha256'):add('audio_transcript_hash',sid,'转写证据指纹不符');continue
-                tr=json.loads(path.read_text(encoding='utf-8'));full=base/d.get('full_audio','')
-                if not full.is_file() or tr.get('source_audio_sha256')!=digest(full):add('transcript_source_audio',sid,'转写未关联到本卷完整原音指纹')
-                if boundary=='auto_silence':warn('audio_alignment_auto_silence',sid,'切点由静音自动分段产生：qa-report.md 必须逐段记录实际试听的首尾核对结果')
+                if file_digest(path)!=alignment.get('transcript_sha256'):add('audio_transcript_hash',sid,'转写证据指纹不符');continue
+                tr=json.loads(path.read_text(encoding='utf-8'));full=base/(d.get('full_audio_source') or d.get('full_audio',''))
+                if not full.is_file() or tr.get('source_audio_sha256')!=file_digest(full):add('transcript_source_audio',sid,'转写未关联到本卷完整原音指纹')
+                if boundary=='auto_silence':warn('audio_alignment_auto_silence',sid,'切点由静音自动分段产生，生成端须先重新对齐该组并在 qa-report.md 记录未解决问题')
                 selected=[r for r in tr.get('segments',[]) if r.get('end',0)>start and r.get('start',0)<end]
                 for key,rows in [('opening_quote',selected[:2]),('closing_quote',selected[-2:])]:
                     quote=alignment.get(key,'');spoken=' '.join(r.get('text','') for r in rows)
@@ -162,7 +197,7 @@ def audit_exam(d,base,ledger_path=None,answer_key=None,audio_bundle=None):
                     warn('answer_key_image_transcription','sources','答案表来自图片转录（answer_source_kind=image_transcription）：必须逐题与答案原图比对，构建通过不代表答案已被机器核对')
     if audio_report:
         warnings+= [{'code':'audio_wiring_pending','location':item.split('：')[0],'message':item} for item in audio_report['pending']]
-    return {'status':'blocked' if issues else 'automated_checks_passed','delivery_status':'not_ready' if issues else 'content_and_browser_review_required','errors':issues,'warnings':warnings,'audio_wiring':audio_report,'source_ledger_sha256':digest(ledger_path) if ledger_path.is_file() else None,'scope':'Checks source-ledger consistency and detectable defects. Does not certify that ledger transcription or teaching reasoning is correct. Never generate the ledger from completed lesson data to bypass checks.'}
+    return {'status':'blocked' if issues else 'automated_checks_passed','delivery_status':'not_ready' if issues else 'content_and_browser_review_required','errors':issues,'warnings':warnings,'audio_wiring':audio_report,'source_ledger_sha256':file_digest(ledger_path) if ledger_path.is_file() else None,'scope':'Checks source-ledger consistency and detectable defects. Does not certify that ledger transcription or teaching reasoning is correct. Never generate the ledger from completed lesson data to bypass checks.'}
 
 def main():
     p=argparse.ArgumentParser();p.add_argument('exam');p.add_argument('--source-ledger');p.add_argument('--answer-key');p.add_argument('--audio-bundle');p.add_argument('--report');a=p.parse_args();path=Path(a.exam)

@@ -1,0 +1,27 @@
+name: 课堂使用问题
+description: 反馈安装、生成课件、播放听力或投屏讲评中遇到的问题。
+body:
+  - type: markdown
+    attributes:
+      value: 这里是公开讨论区。可以用仓库示例或自己编的一道题说明。请勿上传真实学生资料、账号信息或未经许可公开的试卷与录音。
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: 做了哪些操作？
+      description: 从哪里打开、点了什么、问题出现在哪一步？
+      placeholder: 例如，在浏览器打开导出的单文件课件，切到阅读，在「显示设置」里把字号滑块拖到 56 px。
+    validations:
+      required: true
+  - type: textarea
+    id: outcome
+    attributes:
+      label: 你看到了什么，希望看到什么？
+      placeholder: 例如，题干变大了，词典释义仍然很小。我希望投屏时后排也能看清释义。
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: 使用环境（选填）
+      description: 填知道的部分即可，如设备、浏览器、Agent 名称或 Skill 版本。
+      placeholder: 例如，iPad 横屏，Safari；用 WorkBuddy 生成。

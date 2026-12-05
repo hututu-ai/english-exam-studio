@@ -10,6 +10,7 @@ Usage:
 """
 import argparse,json,os,shutil,subprocess,sys,tempfile
 from pathlib import Path
+from doctor import find_models,first_line,media_tools,select_cpp_model
 from platform_tools import describe_platform,find_tool,force_utf8
 
 WHISPER_NAMES=('whisper-cli','whisper','main','whisper-cpp')
@@ -113,13 +114,18 @@ def probe(root,network=False):
     report['network_probed']=bool(network)
     report['installation']=installation
     report['browser_check_possible']=bool(capabilities['node'] and capabilities['playwright'] and capabilities['browser'])
-    if not capabilities['ffmpeg'] or not capabilities['ffprobe']:audio_tier='no_ffmpeg'
-    elif capabilities['whisper']:audio_tier='full_auto'
-    else:audio_tier='silence_only'
+    media=media_tools(capabilities['ffmpeg'],capabilities['ffprobe'])
+    capabilities.update(media)
+    whisper=capabilities['whisper']
+    cpp_model=select_cpp_model(find_models()) if whisper and first_line([whisper,'--help']) else None
+    media_ready=media['ffmpeg_runnable'] and media['ffprobe_runnable'] and media['mp3_encoder']
+    report['legacy_audio_tier']=('full_auto' if cpp_model else 'silence_only') if media_ready else 'no_ffmpeg'
     from speech_runtime import choose
-    speech=choose();report['speech_backend']=speech
-    report['legacy_audio_tier']=audio_tier
-    if audio_tier!='no_ffmpeg':audio_tier='whisperx_package_ready' if speech['status']=='package_ready' else 'whisperx_needs_setup'
+    speech=choose(cpp_model=cpp_model);report['speech_backend']=speech
+    if not media_ready:audio_tier='no_ffmpeg'
+    elif speech['backend']=='whisper.cpp':audio_tier='whisper_cpp_ready'
+    elif speech['status']=='package_ready':audio_tier='whisperx_package_ready'
+    else:audio_tier='whisperx_needs_setup'
     report['audio_tier']=audio_tier
     report['delivery_level']='browser_check_possible' if report['browser_check_possible'] else 'preview_only_browser_check_pending'
     guidance=[]
@@ -139,7 +145,9 @@ def probe(root,network=False):
     else:
         guidance.append('无法自动浏览器验收：只交付标注「待浏览器验收」的版本（package_lesson.py --allow-unchecked），不得手写 browser-check.json。')
     if audio_tier=='no_ffmpeg':
-        guidance.append('无 ffmpeg/ffprobe：不切割或转码，可接入整卷原音并标注「未分段」；阅读等板块不受影响。')
+        guidance.append('FFmpeg、ffprobe 或 MP3 编码器未就绪：不切割或转码，可接入整卷原音并标注「未分段」；阅读等板块不受影响。')
+    elif audio_tier=='whisper_cpp_ready':
+        guidance.append('本机已有 whisper.cpp 和兼容模型，可直接对本次原音运行 listening_pipeline.py run。')
     elif audio_tier=='whisperx_needs_setup':
         guidance.append('WhisperX 尚未准备：有同源时间字幕则复用；否则使用 speech_runtime.py prepare，经授权准备后短音频试跑。')
     guidance.append('功能多选：宿主无真正多选控件时用编号清单，请老师回复多个编号，禁止单选冒充。')

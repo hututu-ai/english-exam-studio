@@ -10,6 +10,7 @@ from pathlib import Path
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/'scripts'))
 import extract_package
+import package_skill
 
 def run(*args):
     return subprocess.run([sys.executable,str(ROOT/'scripts/extract_package.py'),*map(str,args)],
@@ -19,6 +20,28 @@ def sha256(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 class UpdateFlowTests(unittest.TestCase):
+    def test_packaging_rejects_stale_frontmatter_before_replacing_a_release(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root=Path(temp)
+            (root/'VERSION').write_text('1.0.131\n',encoding='utf-8')
+            (root/'SKILL.md').write_text('---\nversion: "1.0.130"\n---\nversion: "1.0.131"\n',encoding='utf-8')
+            archive=root/'previous.zip'
+            archive.write_bytes(b'previous release')
+            with self.assertRaisesRegex(ValueError,'SKILL.md 顶部的 version 必须与 VERSION 文件一致'):
+                package_skill.package(root,archive)
+            self.assertEqual(archive.read_bytes(),b'previous release')
+            self.assertFalse((root/'install-manifest.json').exists())
+
+    def test_checksum_preserves_archive_names_with_spaces_when_another_entry_is_added(self):
+        with tempfile.TemporaryDirectory() as temp:
+            first=Path(temp)/'英语 讲评课件.zip'
+            second=Path(temp)/'另一份 讲评课件.zip'
+            for archive in (first,second):
+                archive.write_bytes(archive.name.encode('utf-8'))
+                sums=package_skill.write_sums(archive,sha256(archive))
+            for archive in (first,second):
+                self.assertEqual(extract_package.verify_archive(archive,sums)['status'],'passed')
+
     @classmethod
     def setUpClass(cls):
         cls.temp=tempfile.TemporaryDirectory();cls.base=Path(cls.temp.name)

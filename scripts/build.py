@@ -4,9 +4,10 @@
 Audio is wired automatically from an audio bundle (audio.py output) so no one has to keep the
 file names in sync by hand: --audio-bundle DIR, or auto-detected audio-work / audio-out.
 """
-import argparse,base64,copy,json,re,shutil,subprocess,time,mimetypes,wave,tempfile,hashlib
+import argparse,base64,copy,gzip,json,re,shutil,subprocess,time,mimetypes,wave,tempfile,hashlib
 from pathlib import Path
-from audio_wiring import bundle_dir, wire_audio
+from audio_wiring import audio_material_hashes, bundle_dir, wire_audio
+from listening_boundaries import encode_playback_mp3, inspect as inspect_boundaries, machine_claim
 from verify_output import verify_output, verify_template
 from quality_gate import audit_exam
 from answer_audit import audit as answer_audit
@@ -442,7 +443,8 @@ def build(src,out,source_ledger=None,audio_bundle=None,answer_key=None,profile=N
     if judgment['errors']:raise ValueError('内容复核未完成：\n'+'\n'.join(judgment['errors']))
     from listening_delivery import check as check_listening_delivery
     wired=copy.deepcopy(document)
-    wire_audio(wired,src.parent,bundle_dir(src.parent,audio_bundle))
+    directory=bundle_dir(src.parent,audio_bundle,source_hashes=audio_material_hashes(plan_data))
+    wire_audio(wired,src.parent,directory)
     listening_contract=check_listening_delivery(wired,plan_data,src.parent)
     result=_render(src,out,source_ledger=ledger,audio_bundle=audio_bundle,answer_key=answer_key,plan=plan,audio_mode=audio_mode,dictionary_scope=dictionary_scope)
     out=Path(out)
@@ -463,7 +465,7 @@ def _render(src,out,source_ledger=None,audio_bundle=None,answer_key=None,profile
         now=time.perf_counter();timing[name]=round(now-_last[0],3);_last[0]=now
     for section in d.get('sections',[]):
         if section.get('kind')=='writing':section['teacher_model_word_count']=len(re.findall(r"[A-Za-z]+(?:['’-][A-Za-z]+)*",section.get('teacher_model','')))
-    directory=bundle_dir(src.parent,audio_bundle) if any(section_kinds.is_listening(s) for s in d['sections']) else None
+    directory=bundle_dir(src.parent,audio_bundle,source_hashes=audio_material_hashes(plan_data)) if any(section_kinds.is_listening(s) for s in d['sections']) else None
     audio_report=wire_audio(d,src.parent,directory);stage('prepare_audio')
     # **一次报全**：结构、功能覆盖、证据链、答案审计四关的问题合成一份清单。
     # 逐关抛错的话，一份新卷子最多要跑四轮（改结构→改栏目→改台账→改答案），每轮都是老师等待与助手额度。
@@ -514,7 +516,7 @@ def _render(src,out,source_ledger=None,audio_bundle=None,answer_key=None,profile
     report['delivery_status']='quick_profile_content_and_browser_review_required' if profile=='quick' else 'content_and_browser_review_required'
     if profile=='quick' and report['feature_coverage']['missing_enrichment']:
         report['pending_items']=sorted(set(report.get('pending_items',[])+['快速档：部分精读项未生成，详见 missing_enrichment，补齐后跑 --profile full 重新构建']))
-    verify_template(Path(__file__).resolve().parents[1]);resources=[]
+    template,_=verify_template(Path(__file__).resolve().parents[1])
     assets=Path(__file__).resolve().parents[1]/'assets'
     # 查词默认只内置"本篇出现的词"的离线释义：整本 10,836 条会把 HTML 撑到 4MB 以上，
     # 而课堂上要查的绝大多数是本篇的词。需要任意词离线可查时用 --dictionary-scope full。
@@ -522,8 +524,9 @@ def _render(src,out,source_ledger=None,audio_bundle=None,answer_key=None,profile
         tokens,blob=lesson_vocabulary(d) if dictionary_scope=='lesson' else (None,None)
         summary={}
         for key,filename in [('dictionary','offline-dictionary.json'),('legacy_dictionary','legacy-dictionary.json')]:
-            if key in d or not (assets/filename).exists():continue
-            table=json.loads((assets/filename).read_text(encoding='utf-8'))
+            if key in d:continue
+            table=read_dictionary(assets,filename)
+            if table is None:continue
             if tokens is not None:table=scope_dictionary(table,tokens,blob)
             d[key]=table;summary[key]=len(table)
         report['dictionary']={'scope':dictionary_scope,'entries':summary,
@@ -531,8 +534,24 @@ def _render(src,out,source_ledger=None,audio_bundle=None,answer_key=None,profile
     def source_path(value):
         assert not re.match(r'^[a-zA-Z]+://',value),f'资源只能引用本地文件，不能写网址：{value!r}；需要联网素材请先下载到本地再引用'
         path=(src.parent/value).resolve();assert path.is_file(),f'找不到资源文件：{value!r}（按 {src.parent} 相对路径查找）；请核对文件名大小写与相对位置';return path
-    planned=[]
-    audio_sources={}
+    planned={}  # Output name -> source file, in delivery order.
+    names_by_source={}
+    used_names=set()
+    def register(source,folder,stem):
+        key=(folder,source)
+        if key in names_by_source:return names_by_source[key]
+        # All delivered names must also work on a case-insensitive Windows volume.
+        if re.fullmatch(r'(?i:con|prn|aux|nul|com[1-9]|lpt[1-9])',stem):stem='media-'+stem
+        suffix=source.suffix.lower()
+        name=f'{folder}/{stem}{suffix}'
+        index=1
+        while name.casefold() in used_names:
+            index+=1
+            name=f'{folder}/{stem}-{index}{suffix}'
+        used_names.add(name.casefold())
+        names_by_source[key]=name
+        planned[name]=source
+        return name
     portable_cache=tempfile.TemporaryDirectory(prefix="exam-portable-")
     normalized_audio={}
     def media(obj,key,folder,stem):
@@ -548,35 +567,18 @@ def _render(src,out,source_ledger=None,audio_bundle=None,answer_key=None,profile
                         if unsupported:raise ValueError('该录音需要转换为兼容手机的 MP3；请先准备 FFmpeg 再构建')
                     else:
                         converted=Path(portable_cache.name)/(hashlib.sha256(str(source).encode()).hexdigest()+'.mp3')
-                        try:
-                            result=subprocess.run([ffmpeg,'-nostdin','-y','-i',str(source),'-vn','-ac','1','-ar','24000','-codec:a','libmp3lame','-b:a','64k',str(converted)],capture_output=True,timeout=180)
-                        except subprocess.TimeoutExpired:raise ValueError('兼容音频转换超过 180 秒，已停止')
-                        if result.returncode:raise ValueError('兼容音频转换失败：'+result.stderr.decode(errors='replace')[-2000:])
+                        encode_playback_mp3(source,converted,ffmpeg)
                         normalized_audio[source]=converted
                 if source in normalized_audio:source=normalized_audio[source]
-        name=f'{folder}/{stem}{source.suffix.lower()}' 
-        if folder=='audio':
-            if source in audio_sources:obj[key]=audio_sources[source];return
-            audio_sources[source]=name
-        planned.append((source,name));obj[key]=name;resources.append(name)
+        obj[key]=register(source,folder,stem)
     def media_map(obj,key,folder,stem):
-        """复制"选项字母 → 图片"这类字典（听句子选图 / 图表选项），保留字母顺序。"""
-        values=obj.get(key) or {}
-        if not values:return
-        names={}
-        for letter,value in values.items():
-            source=source_path(value);name=f'{folder}/{stem}-{letter}{source.suffix.lower()}'
-            planned.append((source,name));names[letter]=name;resources.append(name)
-        obj[key]=names
+        values=obj.get(key)
+        if values:
+            obj[key]={letter:register(source_path(value),folder,f'{stem}-{letter}') for letter,value in values.items()}
     def media_list(obj,key,folder,stem):
-        """Copy a list of source pages (图片版试卷一节可能跨多页)，并保留顺序。"""
-        values=obj.get(key) or []
-        if not values:return
-        names=[]
-        for index,value in enumerate(values,1):
-            source=source_path(value);name=f'{folder}/{stem}-{index}{source.suffix.lower()}'
-            planned.append((source,name));names.append(name);resources.append(name)
-        obj[key]=names
+        values=obj.get(key)
+        if values:
+            obj[key]=[register(source_path(value),folder,f'{stem}-{index}') for index,value in enumerate(values,1)]
     probe_cache={}
     def duration_of(source,required=True):
         key=str(source.resolve())
@@ -602,11 +604,18 @@ def _render(src,out,source_ledger=None,audio_bundle=None,answer_key=None,profile
             return 0
         result=subprocess.run([exe,'-v','error','-show_entries','format=duration','-of','default=nw=1:nk=1',key],capture_output=True,text=True,encoding='utf-8',errors='replace',timeout=30,check=True)
         probe_cache[key]=float(result.stdout);return probe_cache[key]
+    full_source = source_path(d['full_audio']) if d.get('full_audio') else None
     media(d,'full_audio','audio','full')
+    # Preserve the actual ASR input for verification without embedding a second recording in HTML.
+    if d.get('full_audio_source'):
+        media(d,'full_audio_source','verification','full-original')
+    elif full_source in normalized_audio and any(
+            (s.get('audio_alignment') or {}).get('transcript_file') for s in d['sections']):
+        d['full_audio_source'] = register(full_source,'verification','full-original')
     for s in d['sections']:
         media(s,'audio','audio',s['id'])
         if s.get('audio'):
-            source=next(x for x,n in planned if n==s['audio'])
+            source=planned[s['audio']]
             dur=duration_of(source,s.get('audio_scope')!='full_paper');s['audio_duration']=dur
             for q in s['questions']:
                 for ev in q.get('evidence',[]):
@@ -614,7 +623,7 @@ def _render(src,out,source_ledger=None,audio_bundle=None,answer_key=None,profile
         for q in s['questions']:
             if q.get('audio'):
                 media(q,'audio','audio','Q'+q['id'])
-                qsource=next(x for x,n in planned if n==q['audio'])
+                qsource=planned[q['audio']]
                 q['audio_duration']=duration_of(qsource)
                 context=q.get('audio_context',{})
                 assert section_kinds.is_listening(s) and 0<=context.get('start',-1)<context.get('end',-1)<=s['audio_duration']+0.1,f"第 {q['id']} 题的 audio_context 无效：逐题音频只能出现在听力章节（本节 kind={s.get('kind')!r}，也没有本节音频），且要满足 0<=start<end<=本节音频时长 {round(s['audio_duration'],2)} 秒；当前 {context!r}"
@@ -631,11 +640,11 @@ def _render(src,out,source_ledger=None,audio_bundle=None,answer_key=None,profile
     # Complete validation before creating output.
     out.mkdir(parents=True,exist_ok=True)
     if (assets/'ECDICT-LICENSE.txt').exists():shutil.copy2(assets/'ECDICT-LICENSE.txt',out/'ECDICT-LICENSE.txt')
-    for source,name in planned:
+    for name,source in planned.items():
         target=out/name;target.parent.mkdir(parents=True,exist_ok=True)
         if source!=target:shutil.copy2(source,target)
     embedded={};embedded_audio_bytes=0
-    for source,name in planned:
+    for name,source in planned.items():
         if name.startswith('audio/') and audio_mode=='embedded':
             mime=mimetypes.guess_type(name)[0] or 'audio/mpeg'
             raw_bytes=source.read_bytes();embedded_audio_bytes+=len(raw_bytes)
@@ -645,25 +654,34 @@ def _render(src,out,source_ledger=None,audio_bundle=None,answer_key=None,profile
         note=f'内嵌音频原始总计约 {mb} MB（单文件 HTML 体积较大）；如转发或打开偏慢，建议改用 --audio-mode folder 配合完整压缩包交付'
         report.setdefault('warnings',[]).append(note)
         report['pending_items']=sorted(set(report.get('pending_items') or [])|{note})
-    d['audio_delivery']={'mode':audio_mode,'embedded_count':len(embedded),'embedded_audio_mb':round(embedded_audio_bytes/1048576,2),'external_audio_count':sum(n.startswith('audio/') for _,n in planned)}
+    d['audio_delivery']={'mode':audio_mode,'embedded_count':len(embedded),'embedded_audio_mb':round(embedded_audio_bytes/1048576,2),'external_audio_count':sum(n.startswith('audio/') for n in planned)}
     embedded_images={}
     if audio_mode=='embedded':
-        for source,name in planned:
+        for name,source in planned.items():
             mime=mimetypes.guess_type(name)[0] or ''
             if mime.startswith('image/'):
                 embedded_images[name]='data:'+mime+';base64,'+base64.b64encode(source.read_bytes()).decode('ascii')
-    export_template=(assets/'lesson.html').read_text(encoding='utf-8').encode('utf-8')
-    html_data={**d,'_embedded_audio':embedded,'_embedded_images':embedded_images,'_export_template':base64.b64encode(export_template).decode('ascii')}
+    html_data={**d,'_embedded_audio':embedded,'_embedded_images':embedded_images,'_export_template':base64.b64encode(template.encode('utf-8')).decode('ascii')}
     payload=json.dumps(html_data,ensure_ascii=False).replace('<','\\u003c').replace('\u2028','\\u2028').replace('\u2029','\\u2029')
-    template=(Path(__file__).resolve().parents[1]/'assets'/'lesson.html').read_text(encoding='utf-8')
     # 占位符数量与模板指纹已由上面的 verify_template() 校验（1.0.115 移除了这里重复的断言：
     # 它永远走不到，只会成为一条"从未被执行"的死判据；行为由 verify_output.verify_template 覆盖）。
-    (out/'index.html').write_text(template.replace('__EXAM_DATA__',payload),encoding='utf-8')
+    before,after=template.split('__EXAM_DATA__')
+    with (out/'index.html').open('w',encoding='utf-8') as page:
+        page.write(before)
+        page.write(payload)
+        page.write(after)
+    del payload,html_data,embedded_images,embedded
     shutil.copy2(assets/'open-guide.html',out/'打开课件.html')
     (out/'exam.json').write_text(json.dumps(d,ensure_ascii=False,indent=2),encoding='utf-8')
     report['template_verification']=verify_output(out,Path(__file__).resolve().parents[1])
+    report['listening_boundaries']=inspect_boundaries(d,out)
+    claimed={s['id'] for s in d['sections'] if machine_claim(s)}
+    for row in report['listening_boundaries']['sections']:
+        if row['section_id'] in claimed and row['status']!='machine_checked':
+            raise ValueError(row['section_id']+'：交付文件的听力边界核验失败：'+row['reason'])
+    resources=list(planned)
     report['resources']=resources
-    report['audio_embedded']=bool(embedded)
+    report['audio_embedded']=bool(d['audio_delivery']['embedded_count'])
     report['audio_delivery']=d['audio_delivery']
     stage('render_and_write')
     report['timing']=timing
@@ -702,6 +720,24 @@ def _render(src,out,source_ledger=None,audio_bundle=None,answer_key=None,profile
     portable_cache.cleanup()
     remove_stale_outputs(out,assets,resources)
     print(json.dumps(report,ensure_ascii=False))
+
+def read_dictionary(assets, filename):
+    """Load the authored JSON or its byte-identical WorkBuddy gzip representation."""
+    plain = assets / filename
+    packed = assets / (filename + '.gz')
+    use_plain = plain.is_file()
+    if use_plain and packed.is_file():
+        # An in-place update may leave a resource from the previous distribution.
+        files = json.loads((assets.parent/'install-manifest.json').read_text(encoding='utf-8'))['files']
+        use_plain = 'assets/' + filename in files
+    if use_plain:
+        with plain.open(encoding='utf-8') as source:
+            return json.load(source)
+    if packed.is_file():
+        with gzip.open(packed, 'rt', encoding='utf-8') as source:
+            return json.load(source)
+    return None
+
 
 def scope_dictionary(library,tokens,blob):
     """把整本离线词库裁剪成本篇范围。
@@ -751,10 +787,14 @@ def remove_stale_outputs(out,assets,resources):
         try:previous=json.loads(manifest.read_text(encoding='utf-8')).get('files',[])
         except (OSError,ValueError,TypeError):previous=[]
     root=out.resolve()
+    current_names={name.casefold():name for name in produced}
     for name in sorted(set(previous)-produced):
         target=out/str(name)
         try:
-            if target.is_file() and root in target.resolve().parents:target.unlink()
+            if target.is_file() and root in target.resolve().parents:
+                current=current_names.get(name.casefold())
+                if current and target.samefile(out/current):continue
+                target.unlink()
         except OSError:continue
     manifest.write_text(json.dumps({'files':sorted(produced)},ensure_ascii=False,indent=2),encoding='utf-8')
 

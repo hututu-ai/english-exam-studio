@@ -53,7 +53,7 @@ class ListeningResilienceTests(unittest.TestCase):
             root=Path(tmp)
             exam_path=root/'exam.json';tr_path=root/'tr.json'
             exam_path.write_text(json.dumps({'sections':[{'id':'L1','kind':'listening','paragraphs':[{'id':'p','text':'The train arrives at nine.'}],'questions':[{'id':'1','evidence':[{'quote':'arrives at nine'}]}]}]}),encoding='utf-8')
-            tr_path.write_text(json.dumps({'source_audio_sha256':'same','segments':[{'start':1.0,'end':4.0,'text':'The train arrives at nine.','words':[{'word':'The','start':1.0,'end':1.3},{'word':'train','start':1.3,'end':1.8},{'word':'arrives','start':1.8,'end':2.4},{'word':'at','start':2.4,'end':2.7},{'word':'nine.','start':2.7,'end':3.5}]}]}),encoding='utf-8')
+            tr_path.write_text(json.dumps({'backend':'faster_whisper','source_audio_sha256':'same','segments':[{'start':1.0,'end':4.0,'text':'The train arrives at nine.','words':[{'word':'The','start':1.0,'end':1.3},{'word':'train','start':1.3,'end':1.8},{'word':'arrives','start':1.8,'end':2.4},{'word':'at','start':2.4,'end':2.7},{'word':'nine.','start':2.7,'end':3.5}]}]}),encoding='utf-8')
             args=SimpleNamespace(out=str(root/'out'),audio='a.wav',exam=str(exam_path),transcript=str(tr_path),python=None,cache=str(root/'cache'),model='base.en',seconds=30,windows=None,hf_endpoint=None)
             with patch.object(lp,'sha256',return_value='same'),patch.object(lp,'probe',return_value=10.0),patch.object(lp,'runtime_probe',side_effect=AssertionError('should not probe WhisperX when word_timestamps exist')):
                 log=lp.execute(args)
@@ -167,6 +167,7 @@ class BundledFfmpegAndQaPrefillTests(unittest.TestCase):
         html=(ROOT/'assets/lesson.html').read_text(encoding='utf-8')
         self.assertIn('question-audio-fallback',html)
         self.assertIn('quickFontGroup',html)
-        self.assertIn('讲卷鸭官方模板 · v1.0.127',html)
+        version=(ROOT/'VERSION').read_text(encoding='utf-8').strip()
+        self.assertIn(f'讲卷鸭官方模板 · v{version}',html)
 
 if __name__=='__main__':unittest.main()

@@ -5,7 +5,7 @@
 `demo-exam.json` 和 `demo-reading.json` 是同一份阅读示例，保留两个入口便于首次使用。构建本例只需 Python，不需要 FFmpeg、AI API 或听力模型：
 
 ```bash
-python3 scripts/build.py examples/demo-exam.json output/demo
+python3 scripts/build.py --demo examples/demo-exam.json output/demo
 ```
 
 从仓库根目录执行，然后用浏览器打开 output/demo/index.html。试用逐题显答、原文定位、段落翻译、写作迁移、查词、批注和六种浅色主题。

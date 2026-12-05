@@ -1,9 +1,46 @@
-<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>打开英语讲评课件</title><style>body{max-width:760px;margin:50px auto;padding:0 24px;color:#25382d;font:18px/1.8 Arial,"Microsoft YaHei",sans-serif}a{display:inline-block;background:#3f6a54;color:#fff;text-decoration:none;padding:10px 24px;border-radius:6px}li{margin:12px 0}small{color:#666}</style><h1>打开讲卷鸭课件</h1>
-<p><a href="index.html">打开课件</a></p>
-<ol>
-<li><strong>在电脑上讲。</strong> 如果你收到的是 ZIP，先解压，再用浏览器打开里面的 index.html。</li>
-<li><strong>带到 iPad。</strong> 如果助手给的是单文件课件，传这一个 HTML 就行。保存到 iPad 后，用能运行网页脚本的方式打开，课前试一下答案按钮和听力播放。</li>
-<li><strong>改过内容再换设备。</strong> 在课件中点「导出单文件课件」，再把新文件传过去。</li>
-<li><strong>点不开或没声音。</strong> 先退出微信或网盘的快速预览，再用系统浏览器或能运行 HTML 的工具打开。还不行，就把提示发给生成课件的助手。</li>
-</ol>
-<small>本页不需要 JavaScript。听力是否内嵌及还有哪些待核验项，以同目录 delivery-report.json 和 build-report.json 为准。</small></html>
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>打开讲卷鸭课件</title>
+  <style>
+    body {
+      max-width: 42rem;
+      margin: 0 auto;
+      padding: 2rem 1rem;
+      padding: clamp(1.25rem, 5vw, 3rem) clamp(1rem, 4vw, 2rem);
+      color: #25382d;
+      font: 1.125rem/1.65 system-ui, "Microsoft YaHei", sans-serif;
+      overflow-wrap: anywhere;
+    }
+    h1 { margin: 0 0 1rem; font-size: 1.75em; line-height: 1.25; }
+    a {
+      display: inline-block;
+      padding: .6em 1.3em;
+      border-radius: .4rem;
+      background: #3f6a54;
+      color: white;
+      font-weight: 600;
+      text-decoration: none;
+    }
+    a:focus { outline: 3px solid #294a39; outline-offset: 3px; }
+    ol { padding-inline-start: 1.6em; }
+    li { margin: .8em 0; }
+    small { color: #535e56; font-size: 1rem; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>打开讲卷鸭课件</h1>
+    <p>如果收到的是 ZIP，请先完整解压，再从解压后的文件夹打开课件。</p>
+    <p><a href="index.html">打开课件</a></p>
+    <ol>
+      <li><strong>在电脑上讲。</strong> 也可以在解压后的文件夹里，用 Chrome 或 Edge 打开 <code>index.html</code>。</li>
+      <li><strong>换电脑或带到 iPad。</strong> 在课件里点「导出单文件课件」，把新生成的 HTML 传过去，这样会带上备课修改。如果助手已发来单文件课件，可以直接传那一份。单独转发本说明页只会看到打开指南。</li>
+      <li><strong>课前试播。</strong> 先把课件下载到设备，用支持网页脚本的浏览器或 HTML 查看工具打开，再试一下答案按钮。有听力的课件也请播放一段。若按钮没有反应，先退出微信或网盘的快速预览。</li>
+    </ol>
+    <p><small>同目录的 <code>build-report.json</code> 记录听力内嵌情况和待核验项。随 ZIP 提供的 <code>delivery-report.json</code> 记录交付验收结果。</small></p>
+  </main>
+</body>
+</html>

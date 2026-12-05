@@ -96,7 +96,7 @@ class AddedWorkflows(unittest.TestCase):
 
         这条是默认路径，直接决定成品里能离线查哪些词、HTML 多大——优化不能悄悄改变它。
         """
-        library=json.loads((ROOT/'assets'/'offline-dictionary.json').read_text(encoding='utf-8'))
+        library=build.read_dictionary(ROOT/'assets','offline-dictionary.json')
         exam=json.loads((ROOT/'examples/demo-reading.json').read_text(encoding='utf-8'))
         tokens,blob=build.lesson_vocabulary(exam)
         plain={k:v for k,v in library.items() if k.lower() in tokens or (len(k)>1 and k.lower() in blob)}

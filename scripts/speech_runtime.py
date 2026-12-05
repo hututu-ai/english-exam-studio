@@ -95,10 +95,14 @@ def prepare(root,base_python=None,approved=False,seconds=180,cache=None,engine='
         if code:return {'status':'setup_failed' if code!=124 else 'setup_timeout','engine':engine,'directory':str(root),'command':cmd,'stderr':err,'stdout':out,'next_step':'停止安装并报告实际错误，不使用管理员命令；如属国内下载超时可改用 --mirror cn'}
     return probe(str(python))
 
-def choose(python=None,timed_transcript=False):
+def choose(python=None,timed_transcript=False,*,cpp_model=None):
     if timed_transcript:return {'backend':'timed_transcript','status':'verify_source_fingerprint','next_step':'复用同源时间字幕，跳过安装'}
+    if cpp_model and not python:
+        return {'backend':'whisper.cpp','status':'package_ready','model':str(cpp_model),
+                'whisperx':{'status':'not_probed','next_step':'speech_runtime.py probe'},
+                'next_step':'listening_pipeline.py run'}
     result=probe(python)
-    backend=result.get('engine','faster_whisper') if result['status']=='package_ready' else 'faster_whisper'
+    backend=result.get('engine','whisperx') if result['status']=='package_ready' else 'faster_whisper'
     return {'backend':backend,'status':result['status'],'runtime':result,'next_step':result['next_step']}
 
 def main():

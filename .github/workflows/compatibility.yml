@@ -1,11 +1,12 @@
 # 跨平台兼容性检查（compatibility）
 #
 # 目的：同一套纯标准库 Python 脚本，必须在 Windows / macOS / Linux 上跑通同一份测试。
-# 这个工作流做四件事：
+# 这个工作流执行以下检查：
 #   1. 跑仓库自带的 unittest 套件（标准库，没有 pytest 依赖）；
 #   2. 在 Windows 上打印一份 doctor 环境自检报告，作为诊断证据（非阻塞）；
 #   3. 在三个系统上生成一份实机体检报告并上传产物（非阻塞）；
-#   4. 在三个系统上用 Playwright 自动点击示例产物，失败阻止验收通过。
+#   4. 在三个系统上用 Playwright 自动点击示例产物；
+#   5. 在 Ubuntu 识别真实英语样例并裁剪两个题目片段。
 # 单元测试与浏览器检查都参与红/绿判定；环境诊断保留为非阻塞证据。
 #
 # 绿色结果的含义与边界：它证明这些脚本测试通过，不等于在某个系统上已完成真实整卷生成，
@@ -49,6 +50,61 @@ jobs:
         # 刻意不设置 PYTHONUTF8 / PYTHONIOENCODING：让 Windows 上真实的控制台编码路径
         # （cp1252/cp936）被测试覆盖，中文输出由脚本自己的 force_utf8 兜底。
         run: python -m unittest discover -s tests
+
+  native-listening:
+    name: Ubuntu 原始录音识别与逐题裁剪
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      MODEL_SHA256: 60ed5bc3dd14eea856493d334349b405782ddcaf0028d4b5df4088345fba2efe
+      WHISPER_MODEL: ${{ github.workspace }}/.native-listening-model/ggml-base.bin
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: 准备 FFmpeg
+        run: |
+          if ! command -v ffmpeg >/dev/null || ! command -v ffprobe >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends ffmpeg
+          fi
+      - name: 编译 whisper.cpp v1.8.6 的 CPU 命令行工具
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl --fail --location --retry 3 --max-time 120 --output whisper.tar.gz \
+            https://github.com/ggml-org/whisper.cpp/archive/refs/tags/v1.8.6.tar.gz
+          echo 'f8e632016ceae556f3132a16c7f704be1e7715595041f474fa81a2b64c1abf7c  whisper.tar.gz' | sha256sum --check
+          mkdir whisper-source
+          tar -xzf whisper.tar.gz --strip-components=1 -C whisper-source
+          cmake -S whisper-source -B whisper-build -DCMAKE_BUILD_TYPE=Release \
+            -DWHISPER_BUILD_EXAMPLES=ON -DWHISPER_BUILD_TESTS=OFF -DWHISPER_BUILD_SERVER=OFF
+          cmake --build whisper-build --target whisper-cli --parallel 2
+          echo "WHISPER_BIN=$RUNNER_TEMP/whisper-build/bin/whisper-cli" >> "$GITHUB_ENV"
+          echo "WHISPER_CPP_SAMPLE=$RUNNER_TEMP/whisper-source/samples/jfk.wav" >> "$GITHUB_ENV"
+      - name: 缓存已核验的本地识别模型
+        uses: actions/cache@v4
+        with:
+          path: .native-listening-model/ggml-base.bin
+          key: whisper-model-${{ env.MODEL_SHA256 }}
+      - name: 准备并逐次核验模型
+        run: |
+          if [[ ! -f "$WHISPER_MODEL" ]]; then
+            mkdir -p "$(dirname "$WHISPER_MODEL")"
+            curl --fail --location --retry 3 --max-time 240 --output "$WHISPER_MODEL" \
+              https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.bin
+          fi
+          echo "$MODEL_SHA256  $WHISPER_MODEL" | sha256sum --check
+      - name: 从原音转写、裁剪并验收两道题，跳过即失败
+        run: |
+          python - <<'PYTEST'
+          import unittest
+
+          suite = unittest.defaultTestLoader.discover('tests', pattern='test_native_listening_smoke.py')
+          result = unittest.TextTestRunner(verbosity=2).run(suite)
+          if result.testsRun == 0 or result.skipped or not result.wasSuccessful():
+              raise SystemExit('原音回归必须实际执行并全部通过')
+          PYTEST
 
   doctor:
     # 诊断任务，非阻塞（continue-on-error: true）。
@@ -115,9 +171,7 @@ jobs:
     # Windows 上就用不了，但必须查清后再发布；它绿也不等于所有真机能用，结论看 browser-check.json，
     # 交付前的判定仍按 docs/WINDOWS.md 第 9 节在真机真卷上做。
     #
-    # 刻意不跑 package_lesson.py：交付包要求人工复核清单（qa-report.md）已逐条填写，
-    # 那是人的结论，CI 填不出来也不该代填；这里只把清单打印出来（qa_report.py init），
-    # 让人看到还差哪几条。
+    # CI 用合成材料验证交互与自动检查，具体验收记录可在构建产物查看。
     name: 浏览器点击验收（示例产物）· ${{ matrix.os }} · ${{ matrix.engine }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
@@ -162,7 +216,14 @@ jobs:
           BROWSER_ENGINE: ${{ matrix.engine }}
           BROWSER_CHECK_TIMEOUT: '600'
         run: node scripts/browser_check.cjs work/browser-output --stress
-      - name: 打印这次交付还差哪些人工复核（CI 不代填）
+      - name: 验证查词、投屏导出和移动端阅读
+        if: runner.os == 'Linux' && matrix.engine == 'chromium'
+        run: |
+          node tests/dictionary_browser.cjs work/browser-output/index.html
+          node tests/portable_browser.cjs work/browser-output
+          python scripts/build.py examples/demo-reading.json work/reading-output --demo
+          node tests/passage_browser.cjs work/reading-output
+      - name: 生成这份示例的验收记录
         continue-on-error: true
         run: python scripts/qa_report.py init work/browser-output
       - name: 把验收报告打进日志（不用下载产物也能看到失败原因）

@@ -82,6 +82,17 @@ class Guidance(unittest.TestCase):
         self.assertEqual(report['network_probed'],False)
         self.assertIn('install_paths',report)
 
+    def test_installed_cpp_is_recommended_when_whisperx_is_missing(self):
+        with patch('speech_runtime.probe',return_value={'status':'needs_setup','next_step':'prepare'}), \
+             patch.object(host_probe,'find_tool',side_effect=lambda *names:names[0]), \
+             patch.object(host_probe,'first_line',return_value='usage: whisper-cli'), \
+             patch.object(host_probe,'media_tools',return_value={'ffmpeg_runnable':True,'ffprobe_runnable':True,'mp3_encoder':True}), \
+             patch.object(host_probe,'select_cpp_model',return_value=Path('/fixture/ggml-base.bin')):
+            report=host_probe.probe(self.root)
+        self.assertEqual(report['audio_tier'],'whisper_cpp_ready')
+        self.assertEqual(report['speech_backend']['whisperx']['status'],'not_probed')
+        self.assertIn('listening_pipeline.py run',' '.join(report['guidance']))
+
     def test_guidance_does_not_pretend_a_zip_is_available(self):
         report=host_probe.probe(self.root,network=False)
         states={item['path']:item['available'] for item in report['install_paths']}

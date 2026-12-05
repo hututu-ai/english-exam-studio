@@ -17,6 +17,7 @@ def check(root):
     except (OSError,ValueError,KeyError) as e:
         return {'status':'incomplete_install','errors':['缺少或无法读取完整安装清单: '+str(e)],'root':str(root)}
     for name in REQUIRED:
+        if name=='assets/offline-dictionary.json' and name+'.gz' in files:continue
         if name not in files:errors.append('安装清单缺少必要项: '+name)
     for name,digest in files.items():
         p=PurePosixPath(name)

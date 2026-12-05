@@ -1,5 +1,15 @@
 #!/usr/bin/env node
 async function openToolbar(p,id){const menu=p.locator('#'+id);if(await menu.count()&&!await menu.evaluate(e=>e.open))await menu.locator(':scope > summary').click()}
+async function setSliderSize(page,value){
+ const slider=page.getByRole('slider',{name:'正文字号'});
+ const target=Number(value), min=Number(await slider.getAttribute('min')), max=Number(await slider.getAttribute('max'));
+ const startAtMin=target-min<=max-target;
+ await slider.press(startAtMin?'Home':'End');
+ for(let steps=Math.abs(target-(startAtMin?min:max));steps>0;steps--){
+  await slider.press(startAtMin?'ArrowRight':'ArrowLeft');
+ }
+ assert.equal(await slider.inputValue(),String(target));
+}
 /* Actual browser interaction checks; no dependency installation or network services. */
 const fs=require('node:fs'),path=require('node:path'),http=require('node:http'),crypto=require('node:crypto'),assert=require('node:assert/strict');
 const out=path.resolve(process.argv[2]||'output'),stress=process.argv.includes('--stress');
@@ -161,13 +171,13 @@ async function main(){
     assert.ok(after>before,`解析字号必须跟着字号控件变大：${before} → ${after}`);
     await openToolbar(p,'displaySettings');await p.locator('#fontMinus').click();await openToolbar(p,'displaySettings');await p.locator('#fontMinus').click();
     assert.ok(Math.abs((await sizeOf())-before)<0.6,'字号调回后解析应回到原大小');
-    const original=await p.locator('#fontSizeSelect').inputValue();
-    await openToolbar(p,'displaySettings');await p.locator('#fontSizeSelect').selectOption({label:'48 · 投屏'});
+    const original=await p.locator('#fontSizeRange').inputValue();
+    await openToolbar(p,'displaySettings');await setSliderSize(p,48);
     assert.ok(await sizeOf()>=42,'投屏字号需要同时放大逐题解析');
-    await openToolbar(p,'displaySettings');await p.locator('#fontSizeSelect').selectOption({label:'56 · 超大'});
+    await openToolbar(p,'displaySettings');await setSliderSize(p,56);
     assert.ok(await sizeOf()>=50,'超大字号需要同时放大逐题解析');
     assert.ok(await p.locator('#fontPlus').isDisabled());
-    await openToolbar(p,'displaySettings');await p.locator('#fontSizeSelect').selectOption(original);
+    await openToolbar(p,'displaySettings');await setSliderSize(p,original);await p.keyboard.press('Escape');
     if(!wasOpen&&await button.count())await button.click();   // 还原解析展开状态，后面的检查不受影响
     ok('analysis-font-scales-with-font-control',{before,after});
    }
@@ -301,7 +311,7 @@ async function main(){
    if(await closer.count())await closer.click();
  }
  ok('offline-lookup-serves-lesson-words');
- assert.equal(await p.locator('#themeSelect option').count(),6);for(const theme of ['paper','amethyst','mist','sand','rose','pearl']){await openToolbar(p,'displaySettings');await p.locator('#themeSelect').selectOption(theme);assert.equal(await p.locator('#themeSelect').inputValue(),theme)}await openToolbar(p,'displaySettings');await p.locator('#themeSelect').selectOption('amethyst');await openToolbar(p,'displaySettings');await p.locator('#fontSizeSelect').selectOption('28');await p.reload();await p.waitForFunction(()=>window.__lessonReady);assert.equal(await p.locator('#fontSizeSelect').inputValue(),'28');assert.equal(await p.locator('#themeSelect').inputValue(),'amethyst');ok('font-and-theme-persist');
+ assert.equal(await p.locator('#themeSelect option').count(),6);for(const theme of ['paper','amethyst','mist','sand','rose','pearl']){await openToolbar(p,'displaySettings');await p.locator('#themeSelect').selectOption(theme);assert.equal(await p.locator('#themeSelect').inputValue(),theme)}await openToolbar(p,'displaySettings');await p.locator('#themeSelect').selectOption('amethyst');await openToolbar(p,'displaySettings');await setSliderSize(p,28);await p.reload();await p.waitForFunction(()=>window.__lessonReady);assert.equal(await p.locator('#fontSizeRange').inputValue(),'28');assert.equal(await p.locator('#themeSelect').inputValue(),'amethyst');ok('font-and-theme-persist');
  const before=await p.evaluate(()=>JSON.stringify([ui.openAnswers,[...state.answers]]));await quick(p);assert.equal(await p.evaluate(()=>JSON.stringify([ui.openAnswers,[...state.answers]])),before);ok('quick-answers-whole-and-kind-no-analysis-side-effects');
  const reading=exam.sections.find(s=>sectionPreset(s)==='reading')||exam.sections.find(s=>!isListening(s));if(reading)await go(p,reading);
  if(exam.features?.annotations!==false){await p.locator('#annotate').click();assert.ok(await p.locator('#inkToolbar').isVisible())}else assert.ok(await p.locator('#annotate').isHidden());
@@ -407,7 +417,31 @@ async function main(){
    assert.equal((await gap.innerText()).trim(),word,'clicking a blank must reveal the real source word');
  }
  ok('listening-dictation-hides-and-reveals-real-words');
- for(const width of [1024,390]){await p.setViewportSize({width,height:900});assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+2));await go(p,exam.sections[0]);await quick(p)}ok('narrow-screen-navigation-and-dialogs');await ctx.close();
+ for(const width of [1024,390]){
+  await p.setViewportSize({width,height:900});
+  await go(p,exam.sections[0]);
+  const size=p.locator('#fontSizeRange');
+  const originalSize=await size.inputValue();
+  await openToolbar(p,'displaySettings');
+  await size.press('Home');
+  const box=await size.boundingBox();
+  const y=box.y+box.height/2;
+  await p.mouse.move(box.x+2,y);
+  await p.mouse.down();
+  await p.mouse.move(box.x+box.width-2,y,{steps:10});
+  assert.equal(await size.inputValue(),'56');
+  assert.equal(await p.locator('#fontSizeValue').textContent(),'56 px · 投屏');
+  assert.ok(await p.evaluate(()=>document.documentElement.hasAttribute('data-projection')));
+  await p.mouse.up();
+  const next=exam.sections.find(section=>groupKey(section)!==groupKey(exam.sections[0]))||exam.sections[0];
+  await go(p,next);
+  assert.ok(await p.locator('#displaySettings .compact-panel').isHidden());
+  assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+2),`切换题型后，${width}px 宽屏幕不应横向溢出`);
+  await quick(p);
+  await openToolbar(p,'displaySettings');
+  await setSliderSize(p,originalSize);await p.keyboard.press('Escape');
+ }
+ ok('narrow-screen-navigation-and-dialogs');await ctx.close();
  if(listening&&Object.keys(exam._embedded_audio||{}).length){const x=await newPage('isolated');await play(x.p,listening);await x.ctx.close();ok('embedded-audio-with-external-audio-blocked')}
  if(stress){report.phase='stress';for(const mode of ['no-speech','bad-storage','no-storage','no-dialog','no-canvas','bad-scores']){report.phase='recovery-'+mode;const x=await newPage(mode);await go(x.p,exam.sections.at(-1));await quick(x.p);if(exam.features?.classroom_tools!==false){await openToolbar(x.p,'lessonMore');await x.p.locator('#classroom').click();assert.ok(await x.p.locator('#classDialog').isVisible());await x.p.locator('#minutes').fill('2');assert.ok(await x.p.locator('#classDialog').isVisible());await x.p.locator('[data-close="classDialog"]').click()}if(mode==='no-speech'){await openToolbar(x.p,'displaySettings');await x.p.locator('#fullScreen').click();}await x.ctx.close();ok('recovery-'+mode)}const x=await newPage('no-js');assert.ok(await x.p.locator('#bootNotice').isVisible());assert.match(await x.p.locator('#bootNotice').innerText(),/下载完整课件 ZIP/);await x.ctx.close();ok('script-disabled-static-opening-guide')}
  reconcile(exam);console.log('SUMMARY passed='+report.checks.length+' skipped='+report.skipped.length);assert.deepEqual(report.errors,[],'Browser runtime errors');report.status='passed';

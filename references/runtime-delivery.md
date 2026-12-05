@@ -11,20 +11,21 @@ WorkBuddy 或豆包工作中，先尝试宿主提供的文件与执行能力，�
 ## 最终文件验收
 
 1. 运行 `python3 scripts/verify_output.py OUTPUT`：文件不能被截断、包在 Markdown 代码块里，或被模型重写脚本。与固定模板不一致时修复生成流程，不修改校验哈希规避。
-2. 有现成 Node + Playwright 与浏览器时，运行 `node scripts/browser_check.cjs OUTPUT --stress`。脚本最多运行 180 秒，只在本机临时服务打开此输出目录，不访问外部词典、不安装任何依赖。`PLAYWRIGHT_MODULE` 可指向现有 Playwright 模块目录，`CHROME_BIN` 可指定已有 Chrome；`BROWSER_ENGINE` 支持 chromium/firefox/webkit（须有相应浏览器）。无工具时走下一条，不无限下载安装。
+2. 有现成 Node + Playwright 与浏览器时，运行 `node scripts/browser_check.cjs OUTPUT --stress`。脚本默认超时为 180 秒，可用 `BROWSER_CHECK_TIMEOUT` 调整，只在本机临时服务打开此输出目录，不访问外部词典、不安装任何依赖。`PLAYWRIGHT_MODULE` 可指向现有 Playwright 模块目录，`CHROME_BIN` 可指定已有 Chrome；`BROWSER_ENGINE` 支持 chromium/firefox/webkit（须有相应浏览器）。无工具时走下一条，不无限下载安装。
 3. 无 Playwright 时，使用宿主可用的浏览器工具逐项操作，按 references/regression.md 记录实际动作、结果和截图位置。至少检查所有章节导航、逐题解析、译文、词句、速对答案（全部/板块）、字号、六主题、批注和课堂工具；有听力时实际播放整段与逐题音频、测试变速；单独复制 HTML 的内嵌音频仍需播放。截图能显示页面，不等于按钮测试通过。
 4. 自动脚本生成 `browser-check.json`，绑定实际 HTML 与音频/页图的 SHA256（`html_sha256`、`media_sha256`）、浏览器版本、检查项目与错误。宿主浏览器验收可保存同格式报告，但必须来自真实操作，明确 `engine`、`checks` 与实际限制。不得手写通过状态代替执行。没有浏览器能力时标 `not_tested`，只交付待验收版。报告里的 `skipped` 是**未执行**项（功能未开启或课件没有可测数据）：打包报告 `delivery-report.json` 会逐个列出并注明未经验证，不能把跳过读成通过。
 5. 本机 HTTP 自动检查不等于实际 file:// 双击、微信附件预览或 WorkBuddy/豆包完整生成链路通过。若用户反馈恰是这些场景，必须拿到具体文件、打开方式和系统后复测；不得用一个浏览器测试代替全部宿主认证。
-6. 页面或外部媒体经任何修改，旧报告失效；重新构建和验收。音频能响不证明切点正确，仍需回听对应题的证据语境；合成音频只用于控件测试。
+6. 页面或外部媒体经任何修改，旧报告失效；重新构建和验收。播放测试记录解码、起播和停播。生成者另查题组首尾及逐题引句和必要语境；切点争议先定位到原音，局部重转写或重切。合成音频只用于控件测试。
 7. 输出目录是交付目录，会随构建更新：缩小范围重建（例如先整卷、后只做阅读 A）时，构建会按自己上一轮生成的清单删除不再需要的音频与页图，避免把上一轮范围的素材一起打包。清单只记录构建自己产出的文件，老师手工放进输出目录的文件不会被删除。不要把工作缓存或个人信息放进交付目录。
 
 ## 打包与下载
 
 - 构建器自动放入 `打开课件.html`，这是不依赖 JavaScript 的打开说明。正常课件启动后隐藏启动提示；脚本不能执行时保留操作指引。
-- 打包前先写人工复核清单：`python3 scripts/qa_report.py init OUTPUT` 生成待填条目（原件比对、解析自洽、听力边界、浏览器实际操作、待核项），逐条在 `结论：` 后写明判断，`python3 scripts/qa_report.py check OUTPUT` 返回 `ok`。空结论、`待填` 之类占位文字、缺章节都会被拒绝。
+- 打包前运行 `python3 scripts/qa_report.py init OUTPUT`。第 3 节使用 `scripts/listening_boundaries.py` 根据当前课件中的原音、切片、题组原文与同源时间转写自动判断题组边界，通过的条目会列出秒数与证据编号；逐题切片也通过核验时，会列出对应题号。没有听力的课件会自动注明。标有「Agent 处理」的条目由生成端先补转写或重切，必要时才向教师索取具体缺失的原材料。如果课件声明切点已经机器核验，实际证据却不匹配，报告会标记「重新生成」并阻止正式打包，填写文字不能覆盖此结果。
+- 原件比对、解析自洽与浏览器操作等条目由 Agent 按实际证据填写。运行 `python3 scripts/qa_report.py check OUTPUT` 会重新核验自动结论，并查找空结论、占位文字和缺失的复核项。已有手写记录继续按原格式读取。
 - 运行 `python3 scripts/package_lesson.py OUTPUT LESSON.zip`：再次校验模板、媒体字节与浏览器报告对应的文件，**并要求 qa-report 已通过**，检查 ZIP 完整性。ZIP 放在输出目录之外。
 - 没有浏览器验收时，仅可显式 `--allow-unchecked` 打包，状态为 `preview_only_browser_check_pending`。交付时用中文写明“待浏览器操作验收”，不能称通过或保证可直接上课。
-- `browser_checked` 仅代表浏览器检查完成，不代替 build-report 的内容待核项、原件比对和音频边界复核。交付说明保留所有待核事项。
+- `browser_checked` 仅代表浏览器检查完成，不代替 build-report 的内容待核项、原件比对和音频边界复核。完整记录留在包内；向教师列出仍影响使用的题号、已查证据和只需由其提供的材料或决定。
 - 最终给老师可下载的完整 ZIP 附件；包含 index.html、打开课件.html、媒体/原卷页图、exam.json、build-report.json、browser-check.json、delivery-report.json 与来源记录。不要只给本机路径、127.0.0.1 链接、源码或截图。云端临时路径必须转换成宿主支持的实际下载附件。
 - Windows 先解压再打开 index.html；显示扩展名后确认没有变成 .html.txt。使用 Python 路径对象与参数列表，中文/空格路径加引号；不要求管理员权限。基础课件不需要启动服务器，preview.py 仅供本机检查。
 - 发送 ZIP 后有下载工具时重新下载比对 ZIP 指纹；没有时明确只校验了本地产物，不能声称已验证平台传输。

@@ -2,7 +2,7 @@
 """Preflight the local toolchain in seconds so the agent picks a real path before working.
 
 Runs the same way on Windows, macOS and Linux. Never installs anything, never writes files."""
-import argparse,json,os,shutil,subprocess,sys
+import argparse,json,os,re,shutil,subprocess,sys
 from pathlib import Path
 from platform_tools import describe_platform,find_tool,force_utf8,install_hints,model_dirs
 
@@ -40,6 +40,28 @@ def find_models():
         except OSError:continue
     return sorted(found,key=lambda x:x['size_gb'])
 
+def select_cpp_model(entries,requested=None):
+    if requested and Path(requested).expanduser().is_file():return Path(requested).expanduser()
+    configured=os.environ.get('WHISPER_MODEL')
+    if configured and not requested and Path(configured).expanduser().is_file():return Path(configured).expanduser()
+    models=[Path(entry['path']) for entry in entries
+            if re.match(r'ggml-(tiny|base|small|medium|large)(?:[.-]|$)',Path(entry['path']).name,re.I)]
+    target=requested or 'base.en'
+    for basename in dict.fromkeys(['ggml-'+target,'ggml-'+target.removesuffix('.en')]):
+        for model in models:
+            if model.stem==basename or model.stem.startswith(basename+'-q'):return model
+    return models[0] if models and not requested else None
+
+def media_tools(ffmpeg,ffprobe):
+    version=first_line([ffmpeg,'-version'])[:80] if ffmpeg else ''
+    probe_version=first_line([ffprobe,'-version'])[:80] if ffprobe else ''
+    encoders=full_output([ffmpeg,'-hide_banner','-encoders']) if ffmpeg else ''
+    mp3='libmp3lame' in encoders
+    return {'ffmpeg_version':version,'ffprobe_version':probe_version,
+            'ffmpeg_runnable':version.lower().startswith('ffmpeg version'),
+            'ffprobe_runnable':probe_version.lower().startswith('ffprobe version'),
+            'mp3_encoder':mp3,'mp3_encoder_name':'libmp3lame' if mp3 else None}
+
 def factor_for(path):
     name=Path(path).name.lower()
     for tag,factor in MODEL_FACTORS:
@@ -66,20 +88,15 @@ def main():
     report['python_ok']=sys.version_info>=(3,9)
     ffmpeg=tool('ffmpeg');ffprobe=tool('ffprobe');whisper=tool(*WHISPER_NAMES)
     report['ffmpeg']=ffmpeg;report['ffprobe']=ffprobe;report['whisper_cli']=whisper
-    report['ffmpeg_version']=first_line([ffmpeg,'-version'])[:80] if ffmpeg else ''
-    report['ffprobe_version']=first_line([ffprobe,'-version'])[:80] if ffprobe else ''
-    report['ffmpeg_runnable']=report['ffmpeg_version'].lower().startswith('ffmpeg version')
-    report['ffprobe_runnable']=report['ffprobe_version'].lower().startswith('ffprobe version')
+    report.update(media_tools(ffmpeg,ffprobe))
     report['probe_runnable']=report['ffprobe_runnable'] or report['ffmpeg_runnable']
-    report['whisper_runnable']=bool(first_line([whisper,'--help'])) if whisper else False
-    encoders=full_output([ffmpeg,'-hide_banner','-encoders']) if ffmpeg else ''
-    report['mp3_encoder']='libmp3lame' in encoders
-    report['mp3_encoder_name']='libmp3lame' if 'libmp3lame' in encoders else None
+    report['whisper_runnable']=bool(whisper and first_line([whisper,'--help']))
     pdf_names=['pdftotext','pdftoppm','mutool','tesseract','soffice','magick']+(['qlmanage','sips','textutil'] if report['family']=='macos' else [])
     report['pdf_tools']={name:tool(name) for name in pdf_names}
     models=find_models();report['asr_models']=models
-    report['recommended_model']=next((m['path'] for m in models if 'base' in Path(m['path']).name.lower()),None) or (models[0]['path'] if models else None)
-    if report['whisper_runnable'] and models:
+    model=select_cpp_model(models)
+    report['recommended_model']=str(model) if model else None
+    if report['whisper_runnable'] and model:
         tag,factor=factor_for(report['recommended_model'])
         report['model_guess']=tag;report['asr_factor_vs_realtime']=factor
         if a.minutes:report['asr_estimate_seconds']=round(a.minutes*60*factor,0)
@@ -92,9 +109,8 @@ def main():
     report['capability']=('full_auto' if 'full_auto' in levels else 'no_ffmpeg' if 'no_ffmpeg' in levels else 'silence_only')
     notes=[]
     if report['capability']=='full_auto':
-        notes.append(f"可走完整自动分段：ffmpeg/ffprobe 与 {Path(whisper).name} 均在，建议模型 {Path(report['recommended_model']).name}。")
-        if a.minutes:notes.append(f"按 {a.minutes:g} 分钟原音得到规划估计 {report['asr_estimate_seconds']/60:.1f} 分钟；这是按模型名称的经验系数，未测本机速度，不能作为完成时限。")
-        notes.append(f"转写并发建议：--jobs {max(1,min(4,(os.cpu_count() or 2)//2))}，每进程 --threads {max(1,(os.cpu_count() or 2)//max(1,min(4,(os.cpu_count() or 2)//2)))}。")
+        notes.append(f"本地识别模型 {Path(report['recommended_model']).name} 已找到，仍需用本次原音验证识别结果。")
+        if a.minutes:notes.append(f"按 {a.minutes:g} 分钟原音估算，转写约 {report['asr_estimate_seconds']/60:.1f} 分钟，实际耗时取决于设备和录音。")
     elif report['capability']=='silence_only':
         if whisper and not report['recommended_model']:notes.append('有 whisper 可执行文件但没找到本地模型：'+hints['model'])
         else:notes.append('whisper.cpp 未就绪（未找到或无法运行）：'+hints['whisper'])
@@ -109,23 +125,33 @@ def main():
     if report['family']=='windows':
         notes.append('Windows 提示：装完 ffmpeg/whisper 后重开终端让 PATH 生效；PowerShell 里用 where.exe ffmpeg 确认能定位到。')
     from speech_runtime import choose
-    speech=choose(a.whisperx_python);report['speech_backend']=speech
+    speech=choose(a.whisperx_python,cpp_model=model if report['whisper_runnable'] else None)
+    report['speech_backend']=speech
     report['legacy_capability']=report['capability']
-    if speech['status']=='package_ready' and report['ffmpeg_runnable'] and report['mp3_encoder']:
-        engine=speech.get('backend','faster_whisper')
-        report['capability']=f'{engine}_package_ready' if engine=='faster_whisper' else 'whisperx_package_ready'
-        notes=[f'已找到语音转写环境（{engine}）；无需重复安装另一套后端。试跑 25 秒短音频即可开始分段。']+[n for n in notes if n.startswith('未检出 PDF')]
-    else:
+    can_probe=report['ffprobe_runnable'] or speech['backend']=='faster_whisper'
+    if report['ffmpeg_runnable'] and can_probe and report['mp3_encoder'] and speech['status']=='package_ready':
+        if speech['backend']=='whisper.cpp':
+            report['capability']='whisper_cpp_ready'
+            notes.insert(0,'本机已有 whisper.cpp 和兼容模型，可直接对本次原音运行 listening_pipeline.py run。')
+        elif speech['backend']=='faster_whisper':
+            report['capability']='faster_whisper_package_ready'
+            notes=['已找到轻量 faster-whisper 环境；试跑 25 秒短音频即可开始分段。']+[n for n in notes if n.startswith('未检出 PDF')]
+        else:
+            report['capability']='whisperx_package_ready'
+            notes=['已找到 WhisperX 环境，先用短音频验证识别与所需权重。']+[n for n in notes if n.startswith('未检出 PDF')]
+    elif report['capability']!='no_ffmpeg':
         backend=speech.get('backend','whisperx')
-        report['capability']='no_ffmpeg' if report['legacy_capability']=='no_ffmpeg' else f'{backend}_needs_setup'
-        notes=[n for n in notes if not any(t in n for t in ('whisper.cpp 未就绪','优先按 references/whisper-setup','可走完整自动分段','转写并发建议','规划估计'))]
-        notes.append('语音转写环境未就绪：已有同源时间字幕可直接复用；否则优先用 speech_runtime.py prepare（默认轻量 faster-whisper，免 PyTorch，国内加 --mirror cn）。')
+        report['capability']=f'{backend}_needs_setup'
+        notes.append('语音转写环境未就绪：已有同源时间字幕可直接复用；否则优先用 speech_runtime.py prepare --mirror cn（默认轻量 faster-whisper + 内置 FFmpeg，免 PyTorch）。')
     report['notes']=notes
     report['install_hints']=hints
     report['dependency_budget_seconds']=180
     report['dependency_failure_policy']='stop_download_continue_available_sections; see references/dependency-recovery.md'
     python_cmd='py -3' if report['family']=='windows' else 'python3'
-    report['next_step']=python_cmd+' scripts/listening_pipeline.py run（提供本次音频与原文题目）' if speech['status']=='package_ready' else python_cmd+' scripts/speech_runtime.py prepare --mirror cn（先确认安装范围）'
+    if report['capability']=='no_ffmpeg':
+        report['next_step']='先准备可运行的 FFmpeg 和 MP3 编码器（或用 speech_runtime.py prepare --mirror cn 一并安装内置 FFmpeg），再运行听力流程'
+    else:
+        report['next_step']=python_cmd+' scripts/listening_pipeline.py run（提供本次音频与原文题目）' if speech['status']=='package_ready' else python_cmd+' scripts/speech_runtime.py prepare --mirror cn（先确认安装范围）'
     text=json.dumps(report,ensure_ascii=False,indent=2)
     if a.json:print(text)
     else:
