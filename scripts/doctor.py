@@ -84,7 +84,7 @@ def main():
         report['model_guess']=tag;report['asr_factor_vs_realtime']=factor
         if a.minutes:report['asr_estimate_seconds']=round(a.minutes*60*factor,0)
     levels=[]
-    if not report['ffmpeg_runnable'] or not report['probe_runnable'] or not report['mp3_encoder']:levels.append('no_ffmpeg')
+    if not report['ffmpeg_runnable'] or not report['ffprobe_runnable'] or not report['mp3_encoder']:levels.append('no_ffmpeg')
     elif report['whisper_runnable'] and report['recommended_model']:levels.append('full_auto')
     elif whisper:levels.append('asr_no_model')
     else:levels.append('no_asr')
@@ -111,12 +111,13 @@ def main():
     from speech_runtime import choose
     speech=choose(a.whisperx_python);report['speech_backend']=speech
     report['legacy_capability']=report['capability']
-    if speech['status']=='package_ready' and report['legacy_capability']!='no_ffmpeg':
+    if speech['status']=='package_ready' and report['ffmpeg_runnable'] and report['mp3_encoder']:
         engine=speech.get('backend','faster_whisper')
         report['capability']=f'{engine}_package_ready' if engine=='faster_whisper' else 'whisperx_package_ready'
         notes=[f'已找到语音转写环境（{engine}）；无需重复安装另一套后端。试跑 25 秒短音频即可开始分段。']+[n for n in notes if n.startswith('未检出 PDF')]
     else:
-        report['capability']='no_ffmpeg' if report['legacy_capability']=='no_ffmpeg' else 'speech_needs_setup'
+        backend=speech.get('backend','whisperx')
+        report['capability']='no_ffmpeg' if report['legacy_capability']=='no_ffmpeg' else f'{backend}_needs_setup'
         notes=[n for n in notes if not any(t in n for t in ('whisper.cpp 未就绪','优先按 references/whisper-setup','可走完整自动分段','转写并发建议','规划估计'))]
         notes.append('语音转写环境未就绪：已有同源时间字幕可直接复用；否则优先用 speech_runtime.py prepare（默认轻量 faster-whisper，免 PyTorch，国内加 --mirror cn）。')
     report['notes']=notes

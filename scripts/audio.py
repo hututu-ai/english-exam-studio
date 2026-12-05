@@ -48,7 +48,7 @@ def probe(path):
                     if len(f.readframes(1))!=f.getsampwidth()*f.getnchannels():raise ValueError('WAV 文件已截断')
                     return f.getnframes()/f.getframerate()
         except wave.Error:pass
-    if find_tool('ffprobe'):
+    try:
         metadata=json.loads(run([ffprobe_bin(),'-v','error','-select_streams','a:0',
                                  '-show_entries','stream=codec_type,duration:format=duration','-of','json',path],timeout=30))
         streams=metadata.get('streams',[])
@@ -57,10 +57,11 @@ def probe(path):
             if value in (None,'N/A'):continue
             duration=float(value)
             if math.isfinite(duration) and duration>0:return duration
-    else:
+    except ValueError as error:
+        if '找不到命令' not in str(error):raise
         duration=ffmpeg_duration(path)
         if duration is not None and math.isfinite(duration) and duration>0:return duration
-        if not find_tool('ffmpeg'):raise ValueError('找不到 ffprobe 或 ffmpeg。'+install_hints()['ffmpeg'])
+        raise
     raise ValueError(f'{Path(path).name} 无法读取有效音频时长；请重新导出为 MP3 或 WAV')
 
 def dump(path,data):
